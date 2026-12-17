@@ -1,0 +1,187 @@
+use serde::Deserialize;
+
+use crate::models::{BpmEvent, NoteKind, ParsedChart, ParsedNote};
+
+/// GUNVOLT RECORDS Cychronicle (GRC) FairyNoteData JSON 파서 (48000 Hz 샘플 시계)
+pub const SAMPLE_RATE: f64 = 48000.0;
+
+#[derive(Debug, Deserialize)]
+struct JsonMusicData {
+    #[serde(default, rename = "bpmMap", alias = "BpmMap")]
+    bpm_map: Option<Vec<JsonBpmEntry>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct JsonBpmEntry {
+    #[serde(default, rename = "startSample", alias = "StartSample")]
+    start_sample: i32,
+    #[serde(default, rename = "setBPM", alias = "SetBPM", alias = "setBpm")]
+    set_bpm: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonNoteArray {
+    #[serde(default, rename = "allNoteData", alias = "AllNoteData")]
+    all_note_data: Option<Vec<JsonNote>>,
+}
+
+fn default_flick_dir() -> i32 {
+    9
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonNote {
+    #[serde(default, rename = "perfectSample", alias = "PerfectSample")]
+    perfect_sample: i32,
+    #[serde(
+        default,
+        rename = "laneLeftRightID",
+        alias = "LaneLeftRightID",
+        alias = "laneLeftRightId"
+    )]
+    lane_left_right_id: i32,
+    #[serde(default, rename = "subLaneID", alias = "SubLaneID", alias = "subLaneId")]
+    sub_lane_id: i32,
+    #[serde(
+        default = "default_flick_dir",
+        rename = "slideEndFlickDirection",
+        alias = "SlideEndFlickDirection"
+    )]
+    slide_end_flick_direction: i32,
+    #[serde(
+        default,
+        rename = "connectNodeDataArray",
+        alias = "ConnectNodeDataArray"
+    )]
+    connect_node_data_array: Option<Vec<JsonNote>>,
+}
+
+fn strip_bom(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
+pub fn parse(
+    song_id: &str,
+    chart_name: &str,
+    music_json: Option<&str>,
+    notes_json: &str,
+) -> Result<ParsedChart, String> {
+    let music: Option<JsonMusicData> = match music_json {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(strip_bom(raw))
+            .map_err(|e| format!("JsonMusicData 파싱 실패 ({song_id}): {e}"))?,
+        _ => None,
+    };
+
+    let note_wrap: JsonNoteArray = serde_json::from_str(strip_bom(notes_json))
+        .map_err(|e| format!("JsonNoteArray 파싱 실패 ({chart_name}): {e}"))?;
+
+    let mut raw_bpms: Vec<JsonBpmEntry> = music
+        .and_then(|m| m.bpm_map)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| b.set_bpm > 0.0)
+        .collect();
+    raw_bpms.sort_by_key(|b| b.start_sample);
+
+    if raw_bpms.is_empty() {
+        raw_bpms.push(JsonBpmEntry {
+            start_sample: 0,
+            set_bpm: 120.0,
+        });
+    }
+
+    let initial_bpm = raw_bpms[0].set_bpm;
+    let mut bpm_events = Vec::with_capacity(raw_bpms.len());
+    let mut acc_beat = 0.0_f64;
+
+    for i in 0..raw_bpms.len() {
+        let t = raw_bpms[i].start_sample as f64 / SAMPLE_RATE;
+        if i > 0 {
+            let dt = (raw_bpms[i].start_sample - raw_bpms[i - 1].start_sample) as f64 / SAMPLE_RATE;
+            acc_beat += dt * (raw_bpms[i - 1].set_bpm / 240.0);
+        }
+        bpm_events.push(BpmEvent {
+            time_sec: t,
+            measure_beat: acc_beat,
+            bpm: raw_bpms[i].set_bpm,
+        });
+    }
+
+    let time_to_measure_beat = |sec: f64| -> f64 {
+        if sec <= 0.0 {
+            return 0.0;
+        }
+        let mut idx = 0usize;
+        for i in 1..bpm_events.len() {
+            if bpm_events[i].time_sec <= sec {
+                idx = i;
+            } else {
+                break;
+            }
+        }
+        let ev = &bpm_events[idx];
+        ev.measure_beat + (sec - ev.time_sec).max(0.0) * (ev.bpm / 240.0)
+    };
+
+    let lane_names: Vec<String> = ["L0", "L1", "L2", "L3", "R0", "R1", "R2", "R3"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
+    let mut notes = Vec::new();
+    for n in note_wrap.all_note_data.unwrap_or_default() {
+        let start_sec = n.perfect_sample as f64 / SAMPLE_RATE;
+        let mut end_sec = start_sec;
+        if let Some(conn) = &n.connect_node_data_array {
+            if let Some(max_sample) = conn.iter().map(|c| c.perfect_sample).max() {
+                if max_sample > n.perfect_sample {
+                    end_sec = max_sample as f64 / SAMPLE_RATE;
+                }
+            }
+        }
+
+        let sub = n.sub_lane_id.clamp(0, 3);
+        let lane_idx = (if n.lane_left_right_id == 0 { 0 } else { 4 }) + sub;
+        let kind = if end_sec > start_sec + 0.001 {
+            NoteKind::Hold
+        } else if n.slide_end_flick_direction != 9 {
+            NoteKind::Flick
+        } else {
+            NoteKind::Tap
+        };
+
+        notes.push(ParsedNote {
+            time_sec: start_sec,
+            end_time_sec: end_sec,
+            measure_beat: time_to_measure_beat(start_sec),
+            end_measure_beat: time_to_measure_beat(end_sec),
+            lane_index: lane_idx,
+            lane_name: lane_names[lane_idx as usize].clone(),
+            kind,
+        });
+    }
+
+    notes.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    let duration_sec = notes
+        .iter()
+        .map(|n| n.end_time_sec)
+        .fold(0.0_f64, f64::max);
+
+    let preview = if notes_json.chars().count() <= 12000 {
+        notes_json.to_string()
+    } else {
+        let truncated: String = notes_json.chars().take(12000).collect();
+        format!("{truncated}\n... (생략됨)")
+    };
+
+    Ok(ParsedChart {
+        song_id: song_id.to_string(),
+        chart_name: chart_name.to_string(),
+        initial_bpm,
+        duration_sec,
+        lane_names,
+        notes,
+        bpm_events,
+        raw_preview_text: preview,
+    })
+}
