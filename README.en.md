@@ -13,7 +13,7 @@ It is a port of `grc-bms-viewer` (built with C#/.NET 10 + Avalonia) to **Tauri v
 - Reads FairyNoteData JSON charts and computes BPM changes, long notes, flicks and the 8 lanes (`L0..L3`, `R0..R3`).
 - Converts charts back to `.bms` in the `#BMSEDITER_PROFILE gunvolt` format.
 - Supports song search and filters (`전체` (All) / `기본 곡` (Base songs) / `DataAddon` / `음원 있음` (Has audio) / `커버 있음` (Has cover)), per-difficulty BMS preview, copy and save, and viewing the original JSON.
-- Extracts all checked songs at once. You can choose the audio format (`ogg` / `mp3` / `wav` / `flac`) and what to include: 커버 PNG (cover PNG), 전 난이도 BMS (BMS for all difficulties), `info.json`, 음원 태그·커버 임베딩 (audio tags and embedded cover art), and 한 폴더에 평탄 저장 (save flat into one folder).
+- Extracts all checked songs at once. You can choose the audio format (`ogg` / `mp3` / `wav` / `flac`) and what to include: `커버 PNG` (cover PNG), `전 난이도 BMS` (BMS for all difficulties), `info.json`, `음원 태그·커버 임베딩` (audio tags and embedded cover art), and `한 폴더에 평탄 저장` (save flat into one folder).
 
 ## BMS Conversion Format
 - `#BMSEDITER_PROFILE gunvolt`
