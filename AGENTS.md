@@ -15,7 +15,7 @@
   - `unity_bundle.rs`: 순수 Rust UnityFS(LZ4/LZMA/비압축) 파서 + TypeTree 디코더. 인덱싱 시 `open_assets_only`와 `read_object_name`으로 `.resS`/`.resource` 압축 해제와 전체 필드 파싱을 생략한다.
   - `bundle_scanner.rs`: `rayon` 병렬 스캔으로 `TextAsset`(`"allNoteData"` 차트 / `"bpmMap"` 음악 데이터), `Texture2D`(`ArtWork_<ID>`, `_Local` 제거, `_FULL` 폴백), `AudioClip`(`PCD_RHYTHM_<ID>`)을 인덱싱한다. 접미사 `_EASY`, `_NORMAL`, `_HARD`, `_EXPART`, `_EXPERT`로 곡 ID와 난이도를 분리한다.
   - `grc_parser.rs`: GRC FairyNoteData JSON 파서 (`48000 Hz` 샘플 시계, `bpmMap` 변속 누적 마디 계산, `connectNodeDataArray` 롱노트, `slideEndFlickDirection != 9` 플릭, 8레인 `L0..L3, R0..R3`).
-  - `bms_exporter.rs`: `#BMSEDITER_PROFILE gunvolt` 규격 `.bms` 역변환 (`192` 틱/마디 GCD 축약, 좌 3레인 `16, 11, 12` / 우 3레인 `14, 15, 18`, 13번 미사용, `#WAV01 tap.wav` / `#WAV02 hold_start.wav` / `#WAV03 flick.wav` / `#WAV19 hold_end.wav`, `#BPM01..#BPMFF` 변속 채널 `08`).
+  - `bms_exporter.rs`: `#BMSEDITER_PROFILE gunvolt` 규격 `.bms` 역변환 (`192` 틱/마디 GCD 축약, 좌 3레인 `16, 11, 12` / 우 3레인 `14, 15, 18`, 13번 미사용, `#WAV01 tap.wav` / `#WAV02 hold_start.wav` / `#WAV03 flick.wav` / `#WAV19 hold_end.wav`, `#BPM01..#BPMFF` 변속 채널 `08`). 첫 `bpmMap` `startSample`을 마디 0으로 보고 `#BMSEDITER_OFFSET`을 쓰며(첫 BPM 이전 노트는 리드인 마디), 칸 충돌 시 384/768 세분화·1/768 이웃 칸 배치로 서브레인 동시 노트와 홀드 끝 마커를 보존한다.
   - `media_exporter.rs`: `texture2ddecoder` + `png` 커버 디코딩(상하 반전 PNG), `AudioClip` FSB5 추출(`m_Resource` + `m_AudioData` 폴백) → FFmpeg 변환(`ogg`/`mp3`/`wav`/`flac`) + `lofty` 태그/커버 임베딩, `rayon` 병렬 일괄 추출.
   - `lib.rs`: Tauri IPC 커맨드(`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위/실측 통합 테스트.
 - **React 프론트엔드 (`src/`):**

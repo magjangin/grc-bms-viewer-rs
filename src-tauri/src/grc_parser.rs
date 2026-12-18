@@ -107,10 +107,9 @@ pub fn parse(
         });
     }
 
+    // 마디 0 = 첫 bpmMap 항목의 startSample. 그보다 앞선 노트는 첫 BPM으로 역외삽해 음수 마디가 되며,
+    // BMS 출력 시 정수 마디 리드인으로 보정한다 (0으로 잘라 붙이지 않는다).
     let time_to_measure_beat = |sec: f64| -> f64 {
-        if sec <= 0.0 {
-            return 0.0;
-        }
         let mut idx = 0usize;
         for i in 1..bpm_events.len() {
             if bpm_events[i].time_sec <= sec {
@@ -120,7 +119,7 @@ pub fn parse(
             }
         }
         let ev = &bpm_events[idx];
-        ev.measure_beat + (sec - ev.time_sec).max(0.0) * (ev.bpm / 240.0)
+        ev.measure_beat + (sec - ev.time_sec) * (ev.bpm / 240.0)
     };
 
     let lane_names: Vec<String> = ["L0", "L1", "L2", "L3", "R0", "R1", "R2", "R3"]
