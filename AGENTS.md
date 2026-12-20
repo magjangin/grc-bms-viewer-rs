@@ -4,7 +4,7 @@
 기존 C#/.NET 10 + Avalonia 프로젝트(`H:\source\repos\grc-bms-viewer`)의 100% Rust/Tauri 이식판이다.
 
 ## 대상 게임 및 스캔 경로
-- **대상 게임:** GUNVOLT RECORDS Cychronicle (Unity, Addressables `UnityFS` 번들)
+- **대상 게임:** GUNVOLT RECORDS Cychronicle (Steam App ID `2585040`, Build `13530823`, LastUpdated `2025-11-13`, `AutoUpdateBehavior=0` 미고정; Unity, Addressables `UnityFS` 번들)
 - **기본 탐색 경로:** `H:\GUNVOLT RECORDS Cychronicle hwa` (존재 시 우선) → `H:\steam\steamapps\common\GUNVOLT RECORDS Cychronicle`
 - **스캔 대상:**
   - `GUNVOLT_RECORDS_Cychronicle_Data\StreamingAssets\aa\StandaloneWindows64\*.bundle`
