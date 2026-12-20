@@ -14,7 +14,7 @@ struct JsonMusicData {
 #[derive(Debug, Clone, Deserialize)]
 struct JsonBpmEntry {
     #[serde(default, rename = "startSample", alias = "StartSample")]
-    start_sample: i32,
+    start_sample: i64,
     #[serde(default, rename = "setBPM", alias = "SetBPM", alias = "setBpm")]
     set_bpm: f64,
 }
@@ -32,7 +32,7 @@ fn default_flick_dir() -> i32 {
 #[derive(Debug, Deserialize)]
 struct JsonNote {
     #[serde(default, rename = "perfectSample", alias = "PerfectSample")]
-    perfect_sample: i32,
+    perfect_sample: i64,
     #[serde(
         default,
         rename = "laneLeftRightID",
@@ -79,7 +79,7 @@ pub fn parse(
         .and_then(|m| m.bpm_map)
         .unwrap_or_default()
         .into_iter()
-        .filter(|b| b.set_bpm > 0.0)
+        .filter(|b| b.set_bpm.is_finite() && b.set_bpm > 0.0)
         .collect();
     raw_bpms.sort_by_key(|b| b.start_sample);
 
@@ -97,7 +97,8 @@ pub fn parse(
     for i in 0..raw_bpms.len() {
         let t = raw_bpms[i].start_sample as f64 / SAMPLE_RATE;
         if i > 0 {
-            let dt = (raw_bpms[i].start_sample - raw_bpms[i - 1].start_sample) as f64 / SAMPLE_RATE;
+            let dt = (raw_bpms[i].start_sample as f64 - raw_bpms[i - 1].start_sample as f64)
+                / SAMPLE_RATE;
             acc_beat += dt * (raw_bpms[i - 1].set_bpm / 240.0);
         }
         bpm_events.push(BpmEvent {
@@ -166,11 +167,9 @@ pub fn parse(
         .map(|n| n.end_time_sec)
         .fold(0.0_f64, f64::max);
 
-    let preview = if notes_json.chars().count() <= 12000 {
-        notes_json.to_string()
-    } else {
-        let truncated: String = notes_json.chars().take(12000).collect();
-        format!("{truncated}\n... (생략됨)")
+    let preview = match notes_json.char_indices().nth(12000) {
+        None => notes_json.to_string(),
+        Some((cut, _)) => format!("{}\n... (생략됨)", &notes_json[..cut]),
     };
 
     Ok(ParsedChart {
@@ -183,4 +182,37 @@ pub fn parse(
         bpm_events,
         raw_preview_text: preview,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handles_bom_invalid_bpm_and_large_sample_span() {
+        let music = "\u{feff}{\"bpmMap\":[{\"startSample\":-2147483648,\"setBPM\":0.0},{\"startSample\":-48000,\"setBPM\":-10.0}]}";
+        let notes = "\u{feff}{\"allNoteData\":[{\"perfectSample\":0,\"laneLeftRightID\":0,\"subLaneID\":0}]}";
+        let chart = parse("s", "s_EASY", Some(music), notes).unwrap();
+        assert_eq!(chart.initial_bpm, 120.0);
+        assert_eq!(chart.bpm_events.len(), 1);
+
+        let music2 = r#"{"bpmMap":[{"startSample":-2147483648,"setBPM":120.0},{"startSample":2147483647,"setBPM":150.0}]}"#;
+        let chart2 = parse("s", "s_EASY", Some(music2), notes).unwrap();
+        assert_eq!(chart2.bpm_events.len(), 2);
+        assert!(chart2.bpm_events[1].measure_beat.is_finite());
+        assert!(chart2.bpm_events[1].measure_beat > 0.0);
+    }
+
+    #[test]
+    fn truncates_multibyte_preview_on_char_boundary() {
+        let pad = "가".repeat(12050);
+        let notes = format!(r#"{{"allNoteData":[],"extra":"{pad}"}}"#);
+        let chart = parse("s", "s_EASY", None, &notes).unwrap();
+        assert!(chart.raw_preview_text.ends_with("\n... (생략됨)"));
+        let prefix = chart
+            .raw_preview_text
+            .strip_suffix("\n... (생략됨)")
+            .unwrap();
+        assert_eq!(prefix.chars().count(), 12000);
+    }
 }

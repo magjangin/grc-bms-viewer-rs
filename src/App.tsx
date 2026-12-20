@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -56,15 +56,18 @@ export default function App() {
   const [lastExport, setLastExport] = useState<ExtractBatchResult | null>(null);
 
   const [statusNote, setStatusNote] = useState("준비됨");
+  const scanSeqRef = useRef(0);
 
   const runIndex = useCallback(
     async (overridePath?: string) => {
+      const seq = ++scanSeqRef.current;
       setLoadingIndex(true);
       setStatusNote("GRC Unity 번들 병렬 스캔 중...");
       try {
         const res = await invoke<IndexResponse>("load_library", {
           path: (overridePath ?? gamePath) || null,
         });
+        if (seq !== scanSeqRef.current) return;
         setIndexData(res);
         setCheckedIds(new Set());
         setStatusNote(
@@ -77,35 +80,49 @@ export default function App() {
           setDetail(null);
         }
       } catch (e) {
+        if (seq !== scanSeqRef.current) return;
         setStatusNote(`스캔 실패: ${String(e)}`);
       } finally {
-        setLoadingIndex(false);
+        if (seq === scanSeqRef.current) {
+          setLoadingIndex(false);
+        }
       }
     },
     [gamePath]
   );
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       try {
         const [defPath, ff] = await invoke<[string, string | null]>(
           "get_default_paths"
         );
+        if (cancelled) return;
         setGamePath(defPath);
         setFfmpegPath(ff);
         await runIndex(defPath);
       } catch (e) {
-        setStatusNote(`초기화 실패: ${String(e)}`);
+        if (!cancelled) {
+          setStatusNote(`초기화 실패: ${String(e)}`);
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
+      setSelectedChartIdx(0);
+      setLoadingDetail(false);
       return;
     }
     let cancelled = false;
+    setDetail(null);
+    setSelectedChartIdx(0);
     setLoadingDetail(true);
     void (async () => {
       try {
@@ -189,25 +206,33 @@ export default function App() {
   };
 
   const handleBrowseGame = async () => {
-    const picked = await open({
-      title: "GUNVOLT RECORDS Cychronicle 게임 폴더 선택",
-      directory: true,
-      multiple: false,
-    });
-    if (typeof picked === "string" && picked) {
-      setGamePath(picked);
-      await runIndex(picked);
+    try {
+      const picked = await open({
+        title: "GUNVOLT RECORDS Cychronicle 게임 폴더 선택",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof picked === "string" && picked) {
+        setGamePath(picked);
+        await runIndex(picked);
+      }
+    } catch (e) {
+      setStatusNote(`게임 폴더 선택 실패: ${String(e)}`);
     }
   };
 
   const handleBrowseOut = async () => {
-    const picked = await open({
-      title: "추출할 출력 폴더 선택",
-      directory: true,
-      multiple: false,
-    });
-    if (typeof picked === "string" && picked) {
-      setOutputDir(picked);
+    try {
+      const picked = await open({
+        title: "추출할 출력 폴더 선택",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof picked === "string" && picked) {
+        setOutputDir(picked);
+      }
+    } catch (e) {
+      setStatusNote(`출력 폴더 선택 실패: ${String(e)}`);
     }
   };
 
@@ -259,6 +284,10 @@ export default function App() {
         : [];
     if (ids.length === 0) {
       setStatusNote("추출할 곡을 선택하거나 체크하세요.");
+      return;
+    }
+    if (!outputDir.trim()) {
+      setStatusNote("출력 폴더 경로를 지정하세요.");
       return;
     }
     setExporting(true);
@@ -573,8 +602,22 @@ export default function App() {
               </>
             )}
 
-            {activeTab === "raw" && activeChart && (
-              <pre className="bms-viewer">{activeChart.rawPreviewText}</pre>
+            {activeTab === "raw" && (
+              <>
+                {loadingDetail && (
+                  <div style={{ color: "#8b9bb4" }}>
+                    번들에서 GRC 차트 파싱 중...
+                  </div>
+                )}
+                {!loadingDetail && !activeChart && (
+                  <div style={{ color: "#8b9bb4", padding: 20 }}>
+                    표시할 원문 JSON 데이터가 없습니다.
+                  </div>
+                )}
+                {!loadingDetail && activeChart && (
+                  <pre className="bms-viewer">{activeChart.rawPreviewText}</pre>
+                )}
+              </>
             )}
 
             {activeTab === "extract" && (

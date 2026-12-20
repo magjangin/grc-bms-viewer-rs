@@ -40,14 +40,44 @@ pub fn normalize_game_root(input: Option<&str>) -> String {
     raw.to_string()
 }
 
-fn collect_bundles_recursive(dir: &Path, out: &mut Vec<(PathBuf, bool)>, is_addon: bool) {
+const MAX_SCAN_DEPTH: usize = 16;
+
+fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        s.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
+fn strip_suffix_ascii_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let start = s.len().checked_sub(suffix.len())?;
+    let tail = s.get(start..)?;
+    if tail.eq_ignore_ascii_case(suffix) {
+        s.get(..start)
+    } else {
+        None
+    }
+}
+
+fn collect_bundles_recursive(
+    dir: &Path,
+    out: &mut Vec<(PathBuf, bool)>,
+    is_addon: bool,
+    depth: usize,
+) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
         if path.is_dir() {
-            collect_bundles_recursive(&path, out, is_addon);
+            collect_bundles_recursive(&path, out, is_addon, depth + 1);
         } else if path
             .extension()
             .and_then(|e| e.to_str())
@@ -120,7 +150,7 @@ fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
                 if script.len() < 10 {
                     continue;
                 }
-                let head_slice = &script[..script.len().min(120)];
+                let head_slice = &script[..script.len().min(512)];
                 let head = String::from_utf8_lossy(head_slice);
                 if head.contains("\"allNoteData\"") {
                     let (song_id, _, _) = strip_difficulty_suffix(name);
@@ -138,25 +168,27 @@ fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
                 let Some(name) = sf.read_object_name(obj) else {
                     continue;
                 };
-                if name.len() > 8 && name[..8].eq_ignore_ascii_case("ArtWork_") {
-                    let mut key = &name[8..];
-                    if key.len() > 6 && key[key.len() - 6..].eq_ignore_ascii_case("_Local") {
-                        key = &key[..key.len() - 6];
+                if let Some(raw_key) = strip_prefix_ascii_ci(&name, "ArtWork_") {
+                    if !raw_key.is_empty() {
+                        let key = strip_suffix_ascii_ci(raw_key, "_Local")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(raw_key);
+                        chunk
+                            .covers
+                            .push((key.to_string(), path_str.clone(), name));
                     }
-                    chunk
-                        .covers
-                        .push((key.to_string(), path_str.clone(), name));
                 }
             }
             CLASS_AUDIO_CLIP => {
                 let Some(name) = sf.read_object_name(obj) else {
                     continue;
                 };
-                if name.len() > 11 && name[..11].eq_ignore_ascii_case("PCD_RHYTHM_") {
-                    let key = &name[11..];
-                    chunk
-                        .audios
-                        .push((key.to_string(), path_str.clone(), name));
+                if let Some(key) = strip_prefix_ascii_ci(&name, "PCD_RHYTHM_") {
+                    if !key.is_empty() {
+                        chunk
+                            .audios
+                            .push((key.to_string(), path_str.clone(), name));
+                    }
                 }
             }
             _ => {}
@@ -182,8 +214,9 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
         .join("StandaloneWindows64");
     if aa_dir.is_dir() {
         if let Ok(entries) = fs::read_dir(&aa_dir) {
-            for e in entries.flatten() {
-                let p = e.path();
+            let mut aa_paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            aa_paths.sort();
+            for p in aa_paths {
                 if p.is_file()
                     && p.extension()
                         .and_then(|x| x.to_str())
@@ -198,12 +231,12 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
 
     let addon_dir = game_root.join("DataAddon");
     if addon_dir.is_dir() {
-        collect_bundles_recursive(&addon_dir, &mut bundle_files, true);
+        collect_bundles_recursive(&addon_dir, &mut bundle_files, true, 0);
     }
 
     // 루트 자체가 번들 폴더인 경우 폴백
     if bundle_files.is_empty() {
-        collect_bundles_recursive(game_root, &mut bundle_files, false);
+        collect_bundles_recursive(game_root, &mut bundle_files, false, 0);
     }
 
     let bundle_count = bundle_files.len();
@@ -318,7 +351,11 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
     Ok((songs, bundle_count))
 }
 
-pub fn read_text_asset(bundle_path: &Path, asset_name: &str) -> Result<Option<String>, String> {
+fn read_text_assets_pair(
+    bundle_path: &Path,
+    first_name: &str,
+    second_name: Option<&str>,
+) -> Result<(Option<String>, Option<String>), String> {
     let bundle = UnityBundle::open_assets_only(bundle_path)?;
     let entry = bundle
         .main_assets_entry()
@@ -328,30 +365,83 @@ pub fn read_text_asset(bundle_path: &Path, asset_name: &str) -> Result<Option<St
         .ok_or_else(|| format!("번들 엔트리 바이트 읽기 실패: {}", bundle_path.display()))?;
     let sf = SerializedFile::parse(bytes)?;
 
+    let mut first = None;
+    let mut second = None;
     for obj in sf.objects_of_class(CLASS_TEXT_ASSET) {
+        if first.is_some() && (second_name.is_none() || second.is_some()) {
+            break;
+        }
         let Ok(val) = sf.read_object(obj) else {
             continue;
         };
         let Some(name) = val.get("m_Name").and_then(AssetValue::as_str) else {
             continue;
         };
-        if name.eq_ignore_ascii_case(asset_name) {
+        if first.is_none() && name.eq_ignore_ascii_case(first_name) {
             if let Some(script) = val.get("m_Script").and_then(AssetValue::as_text_bytes) {
-                return Ok(Some(String::from_utf8_lossy(script).to_string()));
+                first = Some(String::from_utf8_lossy(script).to_string());
+            }
+        }
+        if let Some(target2) = second_name {
+            if second.is_none() && name.eq_ignore_ascii_case(target2) {
+                if let Some(script) = val.get("m_Script").and_then(AssetValue::as_text_bytes) {
+                    second = Some(String::from_utf8_lossy(script).to_string());
+                }
             }
         }
     }
-    Ok(None)
+    Ok((first, second))
+}
+
+pub fn read_text_asset(bundle_path: &Path, asset_name: &str) -> Result<Option<String>, String> {
+    let (first, _) = read_text_assets_pair(bundle_path, asset_name, None)?;
+    Ok(first)
 }
 
 pub fn load_chart(song: &SongEntry, slot: &ChartSlot) -> Result<ParsedChart, String> {
-    let notes_json = read_text_asset(Path::new(&slot.bundle_path), &slot.name)?
-        .ok_or_else(|| format!("GRC 차트 '{}'를 찾을 수 없습니다.", slot.name))?;
+    let music_path = slot
+        .music_data_bundle_path
+        .as_deref()
+        .filter(|mp| !mp.is_empty());
+    let same_bundle = music_path
+        .map(|mp| mp.eq_ignore_ascii_case(&slot.bundle_path))
+        .unwrap_or(false);
 
-    let music_json = match slot.music_data_bundle_path.as_deref() {
-        Some(mp) if !mp.is_empty() => read_text_asset(Path::new(mp), &song.id).ok().flatten(),
-        _ => None,
+    let (notes_opt, music_json) = if same_bundle {
+        read_text_assets_pair(Path::new(&slot.bundle_path), &slot.name, Some(&song.id))?
+    } else {
+        let notes = read_text_asset(Path::new(&slot.bundle_path), &slot.name)?;
+        let music = match music_path {
+            Some(mp) => match read_text_asset(Path::new(mp), &song.id) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[WARN] 음악 데이터 번들 읽기 실패 ({mp}): {e}");
+                    None
+                }
+            },
+            None => None,
+        };
+        (notes, music)
     };
 
+    let notes_json =
+        notes_opt.ok_or_else(|| format!("GRC 차트 '{}'를 찾을 수 없습니다.", slot.name))?;
+
     grc_parser::parse(&song.id, &slot.name, music_json.as_deref(), &notes_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_ci_helpers_handle_multibyte_utf8_without_panicking() {
+        assert_eq!(strip_prefix_ascii_ci("한글텍스처", "ArtWork_"), None);
+        assert_eq!(strip_prefix_ascii_ci("artwork_가나다", "ArtWork_"), Some("가나다"));
+        assert_eq!(strip_suffix_ascii_ci("가나다_local", "_Local"), Some("가나다"));
+        assert_eq!(strip_suffix_ascii_ci("곡", "_Local"), None);
+        assert_eq!(strip_prefix_ascii_ci("pcd_rhythm_곡1", "PCD_RHYTHM_"), Some("곡1"));
+        assert_eq!(strip_difficulty_suffix("곡1_expert"), ("곡1", "EXPERT", 3));
+        assert_eq!(strip_difficulty_suffix("곡1_EXPART"), ("곡1", "EXPART", 3));
+    }
 }

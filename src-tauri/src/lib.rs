@@ -5,7 +5,7 @@ mod media_exporter;
 mod models;
 mod unity_bundle;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,7 +51,10 @@ async fn load_library(
     let addon_songs = songs.iter().filter(|s| s.is_addon).count();
 
     {
-        let mut map = state.songs_by_id.lock().unwrap();
+        let mut map = state
+            .songs_by_id
+            .lock()
+            .map_err(|_| "내부 상태 잠금이 손상되었습니다.".to_string())?;
         map.clear();
         for s in &songs {
             map.insert(s.id.clone(), s.clone());
@@ -75,7 +78,10 @@ async fn load_song_detail(
     id: String,
 ) -> Result<SongDetailResponse, String> {
     let song = {
-        let map = state.songs_by_id.lock().unwrap();
+        let map = state
+            .songs_by_id
+            .lock()
+            .map_err(|_| "내부 상태 잠금이 손상되었습니다.".to_string())?;
         map.get(&id)
             .cloned()
             .ok_or_else(|| format!("곡을 찾을 수 없습니다: {id}"))?
@@ -137,14 +143,24 @@ async fn export_songs(
     output_dir: String,
     options: ExtractOptions,
 ) -> Result<ExtractBatchResult, String> {
+    if output_dir.trim().is_empty() {
+        return Err("출력 폴더 경로를 지정하세요.".into());
+    }
     let songs: Vec<SongEntry> = {
-        let map = state.songs_by_id.lock().unwrap();
-        ids.iter().filter_map(|u| map.get(u).cloned()).collect()
+        let map = state
+            .songs_by_id
+            .lock()
+            .map_err(|_| "내부 상태 잠금이 손상되었습니다.".to_string())?;
+        let mut seen = HashSet::new();
+        ids.iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .filter_map(|u| map.get(u).cloned())
+            .collect()
     };
     if songs.is_empty() {
         return Err("추출할 곡이 없습니다.".into());
     }
-    let out_path = PathBuf::from(output_dir);
+    let out_path = PathBuf::from(output_dir.trim());
 
     tauri::async_runtime::spawn_blocking(move || {
         media_exporter::export_batch(&songs, &out_path, &options)
@@ -155,6 +171,9 @@ async fn export_songs(
 
 #[tauri::command]
 fn save_text_file(path: String, content: String) -> Result<usize, String> {
+    if path.trim().is_empty() {
+        return Err("저장 경로가 비어 있습니다.".into());
+    }
     let bytes = content.as_bytes();
     fs::write(&path, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
     Ok(bytes.len())
@@ -162,9 +181,9 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
 
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
-    let p = Path::new(&path);
-    if !p.exists() {
-        return Err(format!("경로가 존재하지 않습니다: {path}"));
+    let p = Path::new(path.trim());
+    if !p.is_dir() {
+        return Err(format!("폴더가 존재하지 않습니다: {path}"));
     }
     Command::new("explorer")
         .arg(p)
