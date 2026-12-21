@@ -38,6 +38,7 @@ export default function App() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailRefreshKey, setDetailRefreshKey] = useState(0);
   const [detail, setDetail] = useState<SongDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [activeTab, setActiveTab] = useState<"bms" | "raw" | "extract">("bms");
@@ -70,6 +71,7 @@ export default function App() {
         if (seq !== scanSeqRef.current) return;
         setIndexData(res);
         setCheckedIds(new Set());
+        setDetailRefreshKey((k) => k + 1);
         setStatusNote(
           `스캔 완료: ${res.totalSongs}곡 (${res.totalCharts}개 차트, DataAddon ${res.addonSongs}곡, 번들 ${res.bundleCount}개) — ${res.durationMs} ms`
         );
@@ -147,7 +149,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, detailRefreshKey]);
 
   const filteredSongs = useMemo(() => {
     if (!indexData) return [];

@@ -150,7 +150,7 @@ impl<'a> BinReader<'a> {
         if self
             .pos
             .checked_add(n)
-            .map_or(true, |end| end > self.data.len())
+            .is_none_or(|end| end > self.data.len())
         {
             return Err(format!(
                 "바이너리 EOF: pos={} need={} len={}",
@@ -843,6 +843,7 @@ fn read_node(
                     }
                     return Ok((AssetValue::Bytes(bytes), end));
                 }
+                r.check_count(len, 1, "Array")?;
                 let mut items = Vec::with_capacity(len.min(65536));
                 for _ in 0..len {
                     let before = r.pos;
@@ -962,5 +963,31 @@ mod lzma_block_tests {
         let raw_arr = (-5i32).to_le_bytes();
         let mut r = BinReader::new(&raw_arr, false);
         assert!(read_node(&mut r, &arr_nodes, 0, 0).is_err());
+
+        let obj_arr_nodes = vec![
+            TypeTreeNode {
+                level: 0,
+                type_name: "Array".into(),
+                field_name: "a".into(),
+                meta_flag: 0,
+            },
+            TypeTreeNode {
+                level: 1,
+                type_name: "int".into(),
+                field_name: "size".into(),
+                meta_flag: 0,
+            },
+            TypeTreeNode {
+                level: 1,
+                type_name: "int".into(),
+                field_name: "data".into(),
+                meta_flag: 0,
+            },
+        ];
+        let mut huge_arr = Vec::new();
+        huge_arr.extend_from_slice(&1_000_000i32.to_le_bytes());
+        huge_arr.extend_from_slice(&0i32.to_le_bytes());
+        let mut r = BinReader::new(&huge_arr, false);
+        assert!(read_node(&mut r, &obj_arr_nodes, 0, 0).is_err());
     }
 }

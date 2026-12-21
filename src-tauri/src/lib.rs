@@ -171,11 +171,12 @@ async fn export_songs(
 
 #[tauri::command]
 fn save_text_file(path: String, content: String) -> Result<usize, String> {
-    if path.trim().is_empty() {
+    let target = path.trim();
+    if target.is_empty() {
         return Err("저장 경로가 비어 있습니다.".into());
     }
     let bytes = content.as_bytes();
-    fs::write(&path, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
+    fs::write(target, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
     Ok(bytes.len())
 }
 

@@ -78,29 +78,47 @@ pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> O
     let bytes = bundle.entry_bytes(entry)?;
     let sf = SerializedFile::parse(bytes).ok()?;
 
-    let pref_lower = preferred_asset.unwrap_or("").trim().to_ascii_lowercase();
+    let pref = preferred_asset.unwrap_or("").trim();
     let mut chosen: Option<AssetValue> = None;
 
-    for obj in sf.objects_of_class(CLASS_TEXTURE2D) {
-        let Ok(val) = sf.read_object(obj) else {
-            continue;
-        };
-        let name = val
-            .get("m_Name")
-            .and_then(AssetValue::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let w = val.get("m_Width").and_then(AssetValue::as_i64).unwrap_or(0);
-        let h = val.get("m_Height").and_then(AssetValue::as_i64).unwrap_or(0);
-        if w <= 0 || h <= 0 || w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
-            continue;
+    if !pref.is_empty() {
+        for obj in sf.objects_of_class(CLASS_TEXTURE2D) {
+            let Some(name) = sf.read_object_name(obj) else {
+                continue;
+            };
+            if !name.eq_ignore_ascii_case(pref) {
+                continue;
+            }
+            let Ok(val) = sf.read_object(obj) else {
+                continue;
+            };
+            let w = val.get("m_Width").and_then(AssetValue::as_i64).unwrap_or(0);
+            let h = val.get("m_Height").and_then(AssetValue::as_i64).unwrap_or(0);
+            if w > 0 && h > 0 && w <= MAX_TEXTURE_DIM && h <= MAX_TEXTURE_DIM {
+                chosen = Some(val);
+                break;
+            }
         }
-        if !pref_lower.is_empty() && name == pref_lower {
-            chosen = Some(val);
-            break;
-        }
-        if chosen.is_none() || name.contains("artwork") || name.contains("cover") {
-            chosen = Some(val);
+    }
+
+    if chosen.is_none() {
+        for obj in sf.objects_of_class(CLASS_TEXTURE2D) {
+            let Ok(val) = sf.read_object(obj) else {
+                continue;
+            };
+            let name = val
+                .get("m_Name")
+                .and_then(AssetValue::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let w = val.get("m_Width").and_then(AssetValue::as_i64).unwrap_or(0);
+            let h = val.get("m_Height").and_then(AssetValue::as_i64).unwrap_or(0);
+            if w <= 0 || h <= 0 || w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
+                continue;
+            }
+            if chosen.is_none() || name.contains("artwork") || name.contains("cover") {
+                chosen = Some(val);
+            }
         }
     }
 
@@ -292,29 +310,33 @@ pub fn extract_audio_fsb(bundle_path: &Path, preferred_asset: Option<&str>) -> O
     let bytes = bundle.entry_bytes(entry)?;
     let sf = SerializedFile::parse(bytes).ok()?;
 
-    let pref_lower = preferred_asset.unwrap_or("").trim().to_ascii_lowercase();
-    let mut fallback: Option<AssetValue> = None;
+    let pref = preferred_asset.unwrap_or("").trim();
     let mut chosen: Option<AssetValue> = None;
 
-    for obj in sf.objects_of_class(CLASS_AUDIO_CLIP) {
-        let Ok(val) = sf.read_object(obj) else {
-            continue;
-        };
-        let name = val
-            .get("m_Name")
-            .and_then(AssetValue::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !pref_lower.is_empty() && name == pref_lower {
-            chosen = Some(val);
-            break;
-        }
-        if fallback.is_none() {
-            fallback = Some(val);
+    if !pref.is_empty() {
+        for obj in sf.objects_of_class(CLASS_AUDIO_CLIP) {
+            let Some(name) = sf.read_object_name(obj) else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case(pref) {
+                if let Ok(val) = sf.read_object(obj) {
+                    chosen = Some(val);
+                    break;
+                }
+            }
         }
     }
 
-    let clip = chosen.or(fallback)?;
+    if chosen.is_none() {
+        for obj in sf.objects_of_class(CLASS_AUDIO_CLIP) {
+            if let Ok(val) = sf.read_object(obj) {
+                chosen = Some(val);
+                break;
+            }
+        }
+    }
+
+    let clip = chosen?;
     if let Some(res) = clip.get("m_Resource") {
         let source = res.get("m_Source").and_then(AssetValue::as_str).unwrap_or("");
         let offset = res.get("m_Offset").and_then(AssetValue::as_u64).unwrap_or(0);
@@ -444,7 +466,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     }
     s = s
         .trim()
-        .trim_end_matches(|c: char| c == '.' || c == ' ')
+        .trim_end_matches(['.', ' '])
         .to_string();
     if s.is_empty() {
         s = "untitled".to_string();
@@ -464,7 +486,10 @@ fn is_reserved_device_name(name: &str) -> bool {
         .unwrap_or(name)
         .trim_end()
         .to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
         return true;
     }
     match (stem.get(..3), stem.get(3..)) {
@@ -491,29 +516,28 @@ fn write_audio_formats(
     fs::write(&temp_fsb, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
 
     let mut written = Vec::new();
-    let res: Result<(), String> = (|| {
-        for fmt in formats {
-            let f = fmt.trim().to_ascii_lowercase();
-            if !matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") {
-                continue;
-            }
-            let mut out_os = OsString::from(out_base.as_os_str());
-            out_os.push(".");
-            out_os.push(&f);
-            let out_path = PathBuf::from(out_os);
-            convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, &f)?;
-            if let Some(song) = tag_song {
-                if let Err(e) = embed_audio_tags(&out_path, song, cover_png) {
-                    warnings.push(format!("음원 태그 임베딩 실패 ({f}): {e}"));
-                }
-            }
-            written.push(out_path.to_string_lossy().to_string());
+    for fmt in formats {
+        let f = fmt.trim().to_ascii_lowercase();
+        if !matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") {
+            continue;
         }
-        Ok(())
-    })();
+        let mut out_os = OsString::from(out_base.as_os_str());
+        out_os.push(".");
+        out_os.push(&f);
+        let out_path = PathBuf::from(out_os);
+        if let Err(e) = convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, &f) {
+            warnings.push(e);
+            continue;
+        }
+        if let Some(song) = tag_song {
+            if let Err(e) = embed_audio_tags(&out_path, song, cover_png) {
+                warnings.push(format!("음원 태그 임베딩 실패 ({f}): {e}"));
+            }
+        }
+        written.push(out_path.to_string_lossy().to_string());
+    }
 
     let _ = fs::remove_file(&temp_fsb);
-    res?;
     Ok(written)
 }
 
@@ -763,7 +787,8 @@ mod tests {
     #[test]
     fn sanitize_handles_reserved_device_names_case_insensitively() {
         for n in [
-            "CON", "prn", "Aux", "nul", "COM1", "com5", "Com9", "LPT1", "lpt3", "LPT9",
+            "CON", "prn", "Aux", "nul", "CONIN$", "conout$", "COM1", "com5", "Com9", "LPT1",
+            "lpt3", "LPT9",
         ] {
             let s = sanitize_file_name(n);
             assert_ne!(s.to_ascii_uppercase(), n.to_ascii_uppercase(), "{n}");

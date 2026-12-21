@@ -90,7 +90,6 @@ fn collect_bundles_recursive(
 }
 
 fn strip_difficulty_suffix(name: &str) -> (&str, &'static str, u8) {
-    let upper = name.to_ascii_uppercase();
     for (suffix, label, rank) in [
         ("_EASY", "EASY", 0u8),
         ("_NORMAL", "NORMAL", 1u8),
@@ -98,8 +97,8 @@ fn strip_difficulty_suffix(name: &str) -> (&str, &'static str, u8) {
         ("_EXPART", "EXPART", 3u8),
         ("_EXPERT", "EXPERT", 3u8),
     ] {
-        if upper.ends_with(suffix) {
-            return (&name[..name.len() - suffix.len()], label, rank);
+        if let Some(stem) = strip_suffix_ascii_ci(name, suffix) {
+            return (stem, label, rank);
         }
     }
     (name, "DEFAULT", 4u8)
@@ -371,22 +370,27 @@ fn read_text_assets_pair(
         if first.is_some() && (second_name.is_none() || second.is_some()) {
             break;
         }
+        let Some(name) = sf.read_object_name(obj) else {
+            continue;
+        };
+        let match_first = first.is_none() && name.eq_ignore_ascii_case(first_name);
+        let match_second = second.is_none()
+            && second_name.is_some_and(|target2| name.eq_ignore_ascii_case(target2));
+        if !match_first && !match_second {
+            continue;
+        }
         let Ok(val) = sf.read_object(obj) else {
             continue;
         };
-        let Some(name) = val.get("m_Name").and_then(AssetValue::as_str) else {
-            continue;
-        };
-        if first.is_none() && name.eq_ignore_ascii_case(first_name) {
-            if let Some(script) = val.get("m_Script").and_then(AssetValue::as_text_bytes) {
-                first = Some(String::from_utf8_lossy(script).to_string());
-            }
-        }
-        if let Some(target2) = second_name {
-            if second.is_none() && name.eq_ignore_ascii_case(target2) {
-                if let Some(script) = val.get("m_Script").and_then(AssetValue::as_text_bytes) {
-                    second = Some(String::from_utf8_lossy(script).to_string());
-                }
+        if let Some(script) = val.get("m_Script").and_then(AssetValue::as_text_bytes) {
+            let text = String::from_utf8_lossy(script).to_string();
+            if match_first && match_second {
+                first = Some(text.clone());
+                second = Some(text);
+            } else if match_first {
+                first = Some(text);
+            } else {
+                second = Some(text);
             }
         }
     }
