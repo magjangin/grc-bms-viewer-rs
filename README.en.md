@@ -8,6 +8,7 @@ A standalone bundle viewer for **GUNVOLT RECORDS Cychronicle** that extracts BMS
 It is a port of `grc-bms-viewer` (built with C#/.NET 10 + Avalonia) to **Tauri v2 + Rust + React**.
 
 ## Features
+- Song list: jackets on the left like the in-game list, with song titles; search by title or ID
 - Scans `StreamingAssets\aa\StandaloneWindows64\*.bundle` and `DataAddon\**\*.bundle` (including subfolders) in parallel.
 - Finds `TextAsset` (`allNoteData` charts / `bpmMap` music data), `Texture2D` (`ArtWork_<ID>`) and `AudioClip` (`PCD_RHYTHM_<ID>`) and groups them by song. Difficulties are split by the suffixes `_EASY`, `_NORMAL`, `_HARD`, `_EXPART` and `_EXPERT`.
 - Reads FairyNoteData JSON charts and computes BPM changes, long notes, flicks and the 8 lanes (`L0..L3`, `R0..R3`).

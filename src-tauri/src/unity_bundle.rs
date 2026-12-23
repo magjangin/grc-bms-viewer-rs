@@ -735,15 +735,16 @@ impl<'a> SerializedFile<'a> {
     }
 
     /// NamedObject의 첫 필드(`m_Name`)만 빠르게 읽는다 (인덱싱 성능 최적화).
+    pub fn object_bytes(&self, obj: &ObjectInfo) -> Option<&'a [u8]> {
+        self.data.get(obj.byte_start..obj.byte_start.checked_add(obj.byte_size)?)
+    }
+
     pub fn read_object_name(&self, obj: &ObjectInfo) -> Option<String> {
-        let end = obj.byte_start.checked_add(obj.byte_size)?;
-        if end > self.data.len() {
-            return None;
-        }
+        let bytes = self.object_bytes(obj)?;
         let stype = self.types.get(obj.type_id)?;
         if let Some(first_child) = stype.nodes.get(1) {
             if first_child.field_name == "m_Name" && first_child.type_name == "string" {
-                let mut r = BinReader::new(&self.data[obj.byte_start..end], self.big_endian);
+                let mut r = BinReader::new(bytes, self.big_endian);
                 let len = r.read_i32().ok()?;
                 if len < 0 {
                     return None;

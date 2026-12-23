@@ -8,6 +8,7 @@
 C#/.NET 10 + Avalonia で作られた `grc-bms-viewer` を **Tauri v2 + Rust + React** に移植したバージョンです。
 
 ## 主な機能
+- 曲リスト：ゲーム画面のように左端にジャケットを表示し、曲名で表示します。曲名・IDで検索できます。
 - `StreamingAssets\aa\StandaloneWindows64\*.bundle` と `DataAddon\**\*.bundle`（サブフォルダを含む）を並列でスキャンします。
 - `TextAsset`（`allNoteData` 譜面 / `bpmMap` 楽曲データ）、`Texture2D`（`ArtWork_<ID>`）、`AudioClip`（`PCD_RHYTHM_<ID>`）を探して楽曲ごとにまとめます。接尾辞 `_EASY`、`_NORMAL`、`_HARD`、`_EXPART`、`_EXPERT` で難易度を分けます。
 - FairyNoteData JSON 譜面を読み込み、BPM 変化、ロングノーツ、フリック、8 レーン（`L0..L3`、`R0..R3`）を計算します。

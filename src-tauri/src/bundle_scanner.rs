@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 
 use crate::grc_parser;
+use crate::jackets::ListRow;
 use crate::models::{ChartSlot, ParsedChart, SongEntry};
+use crate::titles::{self, NameTable};
 use crate::unity_bundle::{
-    AssetValue, SerializedFile, UnityBundle, CLASS_AUDIO_CLIP, CLASS_TEXTURE2D, CLASS_TEXT_ASSET,
+    AssetValue, SerializedFile, UnityBundle, CLASS_AUDIO_CLIP, CLASS_MONO_BEHAVIOUR,
+    CLASS_TEXTURE2D, CLASS_TEXT_ASSET,
 };
 
 pub const DEFAULT_HWA_GAME_ROOT: &str = r"H:\GUNVOLT RECORDS Cychronicle hwa";
@@ -109,6 +112,7 @@ struct BundleScanChunk {
     musics: Vec<(String, String)>,               // (name, bundle_path)
     covers: Vec<(String, String, String)>,       // (key, bundle_path, asset_name)
     audios: Vec<(String, String, String)>,       // (key, bundle_path, asset_name)
+    names: Vec<NameTable>,
 }
 
 fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
@@ -117,6 +121,7 @@ fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
         musics: Vec::new(),
         covers: Vec::new(),
         audios: Vec::new(),
+        names: Vec::new(),
     };
 
     let Ok(bundle) = UnityBundle::open_assets_only(path) else {
@@ -190,6 +195,7 @@ fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
                     }
                 }
             }
+            CLASS_MONO_BEHAVIOUR => chunk.names.extend(titles::collect(&sf, obj)),
             _ => {}
         }
     }
@@ -253,7 +259,9 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
     let mut audio_bundles: HashMap<String, (String, String)> = HashMap::new();
     let mut grouped_charts: HashMap<String, (String, bool, Vec<(String, String)>)> = HashMap::new();
 
+    let mut names = Vec::new();
     for ch in chunks {
+        names.extend(ch.names);
         for (name, path) in ch.musics {
             music_bundles.insert(name.to_ascii_lowercase(), path);
         }
@@ -337,9 +345,11 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
                 audio_bundle_path,
                 audio_asset_name,
                 is_addon,
+                row: ListRow::default(),
             }
         })
         .collect();
+    titles::apply(&mut songs, names);
 
     songs.sort_by(|a, b| {
         a.title

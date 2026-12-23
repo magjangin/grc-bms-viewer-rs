@@ -41,10 +41,24 @@ cargo clippy --all-targets
 Set-Location "H:\source\repos\grc-bms-viewer-rs"
 npx tauri build --no-bundle
 ```
-- **빌드 산출물 경로:** `H:\source\repos\grc-bms-viewer-rs\src-tauri\target\release\grc-bms-viewer-rs.exe` (이전 `2026-12-16` 패키징 기준 `11,961,856 bytes` / `11.41 MB`)
+- **빌드 산출물 경로:** `H:\source\repos\grc-bms-viewer-rs\src-tauri\target\release\grc-bms-viewer-rs.exe` (`12,276,736 bytes` / `11.71 MB`)
 
 ## 실측 검증 결과 (2026-12-20)
 - 대상 경로: `H:\GUNVOLT RECORDS Cychronicle hwa`
 - 번들 404개 병렬 스캔 → **73곡** (Addon 0곡), **244개 차트**, 커버 **54곡**, 음원 **43곡** (콜드 캐시 `20,700 ms` / 웜 캐시 `201 ms`)
 - 샘플 검증(`GV1_001` / `GV1_001_EASY`): BPM 150, 노트 106(탭 90, 홀드 16, 플릭 0), BMS `1,274 bytes`, 커버 PNG `393,262 bytes`, 오디오 FSB5 `3,446,752 bytes` (`37 ms`)
-- 컴파일 경고 0개, `cargo test --release` 17/17 통과, `npm run build` 통과 (`cargo clippy --all-targets` 오류 0건; 기존 스타일 경고 유지).
+- 컴파일 경고 0개, `cargo test --release` 35/35 통과(2026-12-23), `npm run build` 통과 (`cargo clippy --all-targets` 오류 0건; 기존 스타일 경고 유지).
+
+## 곡 목록과 자켓 (2026-12-23)
+
+- 왼쪽 목록은 리듬게임 곡 목록처럼 **맨 왼쪽에 자켓**이 온다. 자켓을 빼거나 글자만 있는 목록으로 되돌리지 말 것(사용자 요청). 닷넷판 `grc-bms-viewer`도 같은 모양이다.
+- 자켓 출처: `ArtWork_<곡ID>`(상세 화면의 커버와 같음, `_FULL` 폴백 포함). 시험용·튜토리얼 채보 19개는 그림이 없다.
+- 제목 출처: 언어 표 `MusicNameTable`. 키 목록과 언어별 글이 서로 다른 번들에 있어 번들을 훑는 동안 모아 두었다가 맞추고(`titles.rs`), 한국어 → 일본어 → 영어 순으로 쓴다. `_FULL`은 표에 없어 원래 제목 뒤에 `(FULL)`을 붙인다.
+- 화면에 보이는 제목·아티스트는 목록과 상세 제목에만 쓴다. BMS의 `#TITLE`과 추출 폴더 이름은 전과 같다.
+- `src-tauri/src/jackets/`, `src/SongRow.tsx`, `src/song-row.css`는 `-rs` 뷰어 8곳이 함께 쓰는 같은 파일이다. **한 곳만 고치지 말 것.** 게임마다 다른 것은 자켓 위치(`JacketRef`)와 제목(`ListRow`)을 정하는 부분뿐이다.
+- 읽는 방식: 줄은 가상 목록이 아니라 `<img loading="lazy">`로 그린다. 보이는 줄의 그림을 `http://jacket.localhost/<곡 ID>`로 요청하면 `jackets::serve`가 작업자 2개로 읽는다. 방금 보인 것이 먼저고, 한 파일은 한 작업자만 연다. 번들은 풀지 않고 필요한 조각만 읽는다.
+- 줄인 그림(짧은 변 112px PNG)은 `%LOCALAPPDATA%\hwa-bms-viewer-rs\jackets\grc`에 남아 다음 실행 때 바로 나온다. 게임 파일의 크기나 수정 시각이 바뀌면 새로 읽고, 4000장을 넘으면 오래된 것부터 지운다. 폴더를 통째로 지워도 된다.
+- 화면 배치: `.workspace`의 오른쪽 칸은 `minmax(0, 1fr)`이다. `1fr`로 두면 긴 BMS 줄이 칸을 창보다 넓게 밀어내 추출·복사·저장 버튼이 잘린다(DEFLATE에서 실제로 잘려 있었다).
+- 자켓을 읽지 못하면 ♪ 칸으로 두고 목록·변환·추출은 그대로 돌아간다.
+- 확인: 단위 시험 35개. 실제 게임 자료로 모든 곡의 제목·아티스트·자켓을 읽어 닷넷판과 대조했고, 앱을 띄워 목록·선택·체크·중간으로 바로 내리기를 확인했다.
+  - 모든 곡 표로 뽑기: `$env:JACKET_ROWS="C:\경로\rows.tsv"; cargo test --release --lib -- --nocapture`

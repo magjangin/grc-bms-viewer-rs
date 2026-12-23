@@ -126,7 +126,7 @@ body,
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 420px 1fr;
+  grid-template-columns: 420px minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -197,52 +197,6 @@ body,
   color: var(--muted);
 }
 
-.song-list {
-  flex: 1;
-  overflow: auto;
-}
-
-.song-row {
-  display: grid;
-  grid-template-columns: 24px 1fr auto;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid rgba(38, 52, 73, 0.55);
-  cursor: pointer;
-}
-
-.song-row:hover {
-  background: rgba(56, 189, 248, 0.06);
-}
-
-.song-row.selected {
-  background: rgba(56, 189, 248, 0.14);
-}
-
-.song-title {
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.song-meta {
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.badge-group {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-
 .badge {
   display: inline-flex;
   align-items: center;
@@ -253,19 +207,9 @@ body,
   white-space: nowrap;
 }
 
-.badge-sky {
-  background: var(--accent-bg);
-  color: var(--accent);
-}
-
 .badge-violet {
   background: var(--violet-bg);
   color: var(--violet);
-}
-
-.badge-green {
-  background: var(--green-bg);
-  color: var(--green);
 }
 
 .right-pane {
