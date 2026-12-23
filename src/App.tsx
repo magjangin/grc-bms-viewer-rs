@@ -20,6 +20,19 @@ import type {
 
 type FilterMode = "all" | "base" | "addon" | "audio" | "cover";
 
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+
+function sanitizeSaveName(raw: string): string {
+  let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
+  if (!s) return "chart";
+  const dot = s.indexOf(".");
+  const stem = (dot === -1 ? s : s.slice(0, dot)).trimEnd();
+  if (RESERVED_DEVICE_RE.test(stem)) {
+    s = dot === -1 ? `${s}_` : `${s.slice(0, dot)}_${s.slice(dot)}`;
+  }
+  return s;
+}
+
 const FILTERS: ReadonlyArray<readonly [FilterMode, string]> = [
   ["all", "전체"],
   ["base", "기본 곡"],
@@ -169,6 +182,7 @@ export default function App() {
         s.id,
         s.title,
         s.row.title,
+        s.row.artist ?? "",
         ...s.charts.map((c) => c.name),
       ]
         .join(" ")
@@ -182,7 +196,8 @@ export default function App() {
     return indexData.songs.find((s) => s.id === selectedId) ?? null;
   }, [indexData, selectedId]);
 
-  const activeChart = detail?.charts[selectedChartIdx] ?? null;
+  const activeDetail = detail && detail.id === selectedId ? detail : null;
+  const activeChart = activeDetail?.charts[selectedChartIdx] ?? null;
 
   const toggleCheck = (id: string) => {
     setCheckedIds((prev) => {
@@ -251,11 +266,11 @@ export default function App() {
   };
 
   const handleSaveBms = async () => {
-    if (!activeChart || !selectedSong || savingBms) return;
+    if (!activeChart || !selectedSong || savingBms || loadingDetail) return;
     setSavingBms(true);
     try {
       const target = await save({
-        defaultPath: `${activeChart.name}.bms`,
+        defaultPath: `${sanitizeSaveName(activeChart.name)}.bms`,
         filters: [{ name: "BMS Chart", extensions: ["bms"] }],
       });
       if (!target) return;
@@ -292,6 +307,11 @@ export default function App() {
     }
     if (!outputDir.trim()) {
       setStatusNote("출력 폴더 경로를 지정하세요.");
+      return;
+    }
+    if (formats.length === 0 && !includeCover && !includeBms && !includeInfo) {
+      setActiveTab("extract");
+      setStatusNote("추출할 항목을 하나 이상 선택하세요.");
       return;
     }
     setExporting(true);
@@ -424,7 +444,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list">
+          <div className="song-list" role="listbox" aria-label="곡 목록">
             {filteredSongs.map((s) => (
               <SongRow
                 key={s.id}
