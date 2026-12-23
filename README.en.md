@@ -21,11 +21,11 @@ It is a port of `grc-bms-viewer` (built with C#/.NET 10 + Avalonia) to **Tauri v
 - Channels: left 3 lanes `16`, `11`, `12` / right 3 lanes `14`, `15`, `18` (`13` is not used)
 - `#WAV01 tap.wav`, `#WAV02 hold_start.wav`, `#WAV03 flick.wav`, `#WAV19 hold_end.wav`
 - BPM changes on channel `08` (`#BPM01`..`#BPMFF`)
-- Notes are placed at 192 ticks per measure, then reduced by the greatest common divisor.
+- Notes are placed at 768 ticks per measure, then reduced by the greatest common divisor.
 
 ## BMS Output Rules
 - **Offset:** The `startSample` of the first `bpmMap` entry (48 kHz sample clock) is taken as the audio time of measure 0. Notes before it are extrapolated with the first BPM (no longer clamped onto measure 0). Calling that time `T0` seconds, `#BMSEDITER_OFFSET <-T0×1000>` (ms, up to 4 decimals, omitted when 0) is written right below `#BMSEDITER_PROFILE`. The editor treats chart time = audio time + ms/1000, so chart time − audio time is the same for every note. If notes come before measure 0, whole lead-in measures are added and folded into the offset.
-- **Collisions:** events that land on the same channel and slot are never overwritten. Only a measure line that collides, or whose positions 192 divisions would round, is refined to 384 or 768 divisions; if they still collide at 768 (simultaneous notes, hold end = next hold start), the hold end marker stays in place and the other event moves to a free slot 1/768 measure away. Only when no slot is free are events merged, and the count is shown as a warning.
+- **Collisions:** events that land on the same channel and slot are never overwritten. If they collide (simultaneous notes, hold end = next hold start), the hold end marker stays in place and the other event moves to a free slot 1/768 measure away. Only when no slot is free are events merged, and the count is shown as a warning.
 - **BPM table:** values equal to 1e-6 are merged and written as `#BPM01`..`#BPMFF` (255 entries). Changes that do not fit are counted in a warning.
 - **Warnings and errors:** conversion warnings (merged collisions, BPM table overflow, skipped invalid BPMs) appear in the yellow box on the BMS tab and in the export log; file-write and audio-tag embedding warnings appear in the export log; charts that failed to load appear in a red box and the status bar with the reason.
 - **Header and input safety:** newlines and control characters in `#TITLE` are replaced with spaces, and non-finite (`NaN`/`Infinity`) or non-positive BPM values fall back to `120`.
