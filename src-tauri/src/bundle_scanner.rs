@@ -203,6 +203,17 @@ fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
     chunk
 }
 
+/// 긴 판(`_FULL`)은 자켓과 음원을 짧은 판과 같이 쓴다. 음원 파일이 원래 전곡 길이라 짧은 판이 앞부분만 쓴다.
+fn find_with_short_id(
+    assets: &HashMap<String, (String, String)>,
+    key_lower: &str,
+) -> Option<(String, String)> {
+    assets
+        .get(key_lower)
+        .or_else(|| assets.get(key_lower.strip_suffix("_full")?))
+        .cloned()
+}
+
 pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
     if !game_root.is_dir() {
         return Err(format!(
@@ -290,13 +301,8 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
         .map(|(key_lower, (song_id, is_addon, mut raw_charts))| {
             let music_bundle = music_bundles.get(&key_lower).cloned();
 
-            let cover = cover_bundles.get(&key_lower).cloned().or_else(|| {
-                key_lower
-                    .strip_suffix("_full")
-                    .and_then(|stripped| cover_bundles.get(stripped).cloned())
-            });
-
-            let audio = audio_bundles.get(&key_lower).cloned();
+            let cover = find_with_short_id(&cover_bundles, &key_lower);
+            let audio = find_with_short_id(&audio_bundles, &key_lower);
 
             raw_charts.sort_by(|a, b| {
                 let (_, _, ra) = strip_difficulty_suffix(&a.0);
@@ -457,5 +463,19 @@ mod tests {
         assert_eq!(strip_prefix_ascii_ci("pcd_rhythm_곡1", "PCD_RHYTHM_"), Some("곡1"));
         assert_eq!(strip_difficulty_suffix("곡1_expert"), ("곡1", "EXPERT", 3));
         assert_eq!(strip_difficulty_suffix("곡1_EXPART"), ("곡1", "EXPART", 3));
+    }
+
+    #[test]
+    fn full_version_uses_short_version_assets() {
+        let asset = |name: &str| ("a.bundle".to_string(), name.to_string());
+        let assets = HashMap::from([
+            ("gv3_004".to_string(), asset("short")),
+            ("gv3_009".to_string(), asset("short")),
+            ("gv3_009_full".to_string(), asset("own")),
+        ]);
+        let find = |id| find_with_short_id(&assets, id).map(|(_, name)| name);
+        assert_eq!(find("gv3_004_full").as_deref(), Some("short"));
+        assert_eq!(find("gv3_009_full").as_deref(), Some("own"));
+        assert_eq!(find("gv9_999_full"), None);
     }
 }
