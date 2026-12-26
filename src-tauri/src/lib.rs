@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -22,6 +23,7 @@ use models::{
 
 struct AppState {
     songs_by_id: Mutex<HashMap<String, SongEntry>>,
+    scan_gen: AtomicU64,
 }
 
 #[tauri::command]
@@ -36,6 +38,7 @@ async fn load_library(
     path: Option<String>,
 ) -> Result<IndexResponse, String> {
     let root_str = bundle_scanner::normalize_game_root(path.as_deref());
+    let gen = state.scan_gen.fetch_add(1, Ordering::AcqRel) + 1;
     let root_clone = root_str.clone();
 
     let (songs, bundle_count, duration_ms) = tauri::async_runtime::spawn_blocking(move || {
@@ -52,14 +55,17 @@ async fn load_library(
     let total_charts: usize = songs.iter().map(|s| s.charts.len()).sum();
     let addon_songs = songs.iter().filter(|s| s.is_addon).count();
 
-    {
+    // 더 최신 스캔이 시작됐으면 오래된 스캔 결과로 백엔드 상태를 덮어쓰지 않는다.
+    if state.scan_gen.load(Ordering::Acquire) == gen {
         let mut map = state
             .songs_by_id
             .lock()
             .map_err(|_| "내부 상태 잠금이 손상되었습니다.".to_string())?;
-        map.clear();
-        for s in &songs {
-            map.insert(s.id.clone(), s.clone());
+        if state.scan_gen.load(Ordering::Acquire) == gen {
+            map.clear();
+            for s in &songs {
+                map.insert(s.id.clone(), s.clone());
+            }
         }
     }
 
@@ -200,6 +206,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             songs_by_id: Mutex::new(HashMap::new()),
+            scan_gen: AtomicU64::new(0),
         })
         .register_asynchronous_uri_scheme_protocol(jackets::SCHEME, {
             let loader = jackets::JacketLoader::new("grc");

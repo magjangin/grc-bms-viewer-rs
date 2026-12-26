@@ -20,7 +20,7 @@ import type {
 
 type FilterMode = "all" | "base" | "addon" | "audio" | "cover";
 
-const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 
 function sanitizeSaveName(raw: string): string {
   let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
@@ -616,6 +616,12 @@ export default function App() {
                 {loadingDetail && (
                   <div style={{ color: "#8b9bb4" }}>
                     번들에서 GRC 차트 파싱 중...
+                  </div>
+                )}
+                {!loadingDetail && activeDetail && activeDetail.chartErrors.length > 0 && (
+                  <div className="notice-box notice-error">
+                    {activeDetail.chartErrors.length}개 차트를 읽지 못했습니다:
+                    {activeDetail.chartErrors.map((err) => `\n· ${err}`).join("")}
                   </div>
                 )}
                 {!loadingDetail && !activeChart && (
