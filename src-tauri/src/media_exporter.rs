@@ -503,6 +503,13 @@ fn is_reserved_device_name(name: &str) -> bool {
     }
 }
 
+fn temp_audio_path(out_base: &Path, ext: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut os = OsString::from(out_base.as_os_str());
+    os.push(format!(".tmp_{}_{}.{ext}", std::process::id(), seq));
+    PathBuf::from(os)
+}
+
 fn write_audio_formats(
     fsb_bytes: &[u8],
     ffmpeg: &Path,
@@ -516,23 +523,34 @@ fn write_audio_formats(
     fs::write(&temp_fsb, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
 
     let mut written = Vec::new();
+    let mut seen_formats = HashSet::new();
     for fmt in formats {
         let f = fmt.trim().to_ascii_lowercase();
         if !matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") {
+            continue;
+        }
+        if !seen_formats.insert(f.clone()) {
             continue;
         }
         let mut out_os = OsString::from(out_base.as_os_str());
         out_os.push(".");
         out_os.push(&f);
         let out_path = PathBuf::from(out_os);
-        if let Err(e) = convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, &f) {
+        let temp_out = temp_audio_path(out_base, &f);
+        if let Err(e) = convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &temp_out, &f) {
+            let _ = fs::remove_file(&temp_out);
             warnings.push(e);
             continue;
         }
         if let Some(song) = tag_song {
-            if let Err(e) = embed_audio_tags(&out_path, song, cover_png) {
+            if let Err(e) = embed_audio_tags(&temp_out, song, cover_png) {
                 warnings.push(format!("음원 태그 임베딩 실패 ({f}): {e}"));
             }
+        }
+        if let Err(e) = fs::rename(&temp_out, &out_path) {
+            let _ = fs::remove_file(&temp_out);
+            warnings.push(format!("음원 파일 저장 실패 ({f}): {e}"));
+            continue;
         }
         written.push(out_path.to_string_lossy().to_string());
     }
@@ -687,27 +705,10 @@ fn export_single_song(
         }
     }
 
-    if exported_files.is_empty() {
-        if created_dir && !options.flat_layout {
-            let _ = fs::remove_dir(&dir);
-        }
-        return SongExportResult {
-            id: song.id.clone(),
-            title: song.title.clone(),
-            output_dir: dir.to_string_lossy().to_string(),
-            exported_files,
-            bms_count: 0,
-            warnings: warnings.clone(),
-            error: Some(if warnings.is_empty() {
-                "추출할 파일이 없습니다.".into()
-            } else {
-                warnings.join("; ")
-            }),
-        };
-    }
+    let info_only = !options.include_bms && !options.include_cover && options.formats.is_empty();
 
-    // 4. info.json
-    if options.include_info {
+    // 4. info.json (다른 산출물이 있거나 info.json 단독 추출일 때만 생성)
+    if options.include_info && (!exported_files.is_empty() || info_only) {
         let info_obj = serde_json::json!({
             "id": song.id,
             "title": song.title,
@@ -727,6 +728,25 @@ fn export_single_song(
             }
             Err(e) => warnings.push(format!("info.json 직렬화 실패: {e}")),
         }
+    }
+
+    if exported_files.is_empty() {
+        if created_dir && !options.flat_layout {
+            let _ = fs::remove_dir(&dir);
+        }
+        return SongExportResult {
+            id: song.id.clone(),
+            title: song.title.clone(),
+            output_dir: dir.to_string_lossy().to_string(),
+            exported_files,
+            bms_count: 0,
+            warnings: warnings.clone(),
+            error: Some(if warnings.is_empty() {
+                "추출할 파일이 없습니다.".into()
+            } else {
+                warnings.join("; ")
+            }),
+        };
     }
 
     SongExportResult {

@@ -295,6 +295,7 @@ export default function App() {
   };
 
   const handleExtract = async () => {
+    if (exporting) return;
     const ids =
       checkedIds.size > 0
         ? Array.from(checkedIds)
