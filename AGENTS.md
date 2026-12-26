@@ -43,6 +43,8 @@ npx tauri build --no-bundle
 ```
 - **빌드 산출물 경로:** `H:\source\repos\grc-bms-viewer-rs\src-tauri\target\release\grc-bms-viewer-rs.exe` (`12,276,736 bytes` / `11.71 MB`)
 
+> **쓰는 실행 파일은 `publish\grc-bms-viewer-rs.exe`에 둔다(Git 제외, 2026-12-26):** `src-tauri\target`은 디스크를 정리할 때 통째로 지워져 EXE까지 두 번 사라졌다. 새로 빌드하면 `target\release`의 EXE를 `publish`로 복사한다.
+
 ## 실측 검증 결과 (2026-12-20)
 - 대상 경로: `H:\GUNVOLT RECORDS Cychronicle hwa`
 - 번들 404개 병렬 스캔 → **73곡** (Addon 0곡), **244개 차트**, 커버 **54곡**, 음원 **43곡** (콜드 캐시 `20,700 ms` / 웜 캐시 `201 ms`)
