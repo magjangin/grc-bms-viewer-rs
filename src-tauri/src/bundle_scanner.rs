@@ -115,6 +115,10 @@ struct BundleScanChunk {
     names: Vec<NameTable>,
 }
 
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
 fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
     let mut chunk = BundleScanChunk {
         charts: Vec::new(),
@@ -155,8 +159,7 @@ fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
                     continue;
                 }
                 let head_slice = &script[..script.len().min(512)];
-                let head = String::from_utf8_lossy(head_slice);
-                if head.contains("\"allNoteData\"") {
+                if contains_bytes(head_slice, b"\"allNoteData\"") {
                     let (song_id, _, _) = strip_difficulty_suffix(name);
                     chunk.charts.push((
                         song_id.to_string(),
@@ -164,7 +167,7 @@ fn scan_single_bundle(path: &Path, is_addon: bool) -> BundleScanChunk {
                         path_str.clone(),
                         is_addon,
                     ));
-                } else if head.contains("\"bpmMap\"") {
+                } else if contains_bytes(head_slice, b"\"bpmMap\"") {
                     chunk.musics.push((name.to_string(), path_str.clone()));
                 }
             }

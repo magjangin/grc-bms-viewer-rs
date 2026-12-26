@@ -142,7 +142,7 @@ impl<'a> BinReader<'a> {
     fn align4(&mut self) {
         let rem = self.pos & 3;
         if rem != 0 {
-            self.pos = (self.pos + (4 - rem)).min(self.data.len());
+            self.pos = self.pos.saturating_add(4 - rem).min(self.data.len());
         }
     }
 
@@ -708,7 +708,7 @@ impl<'a> SerializedFile<'a> {
                 r.read_u32()? as usize
             };
             let byte_size = r.read_u32()? as usize;
-            let type_id = r.read_i32()? as usize;
+            let type_id = usize::try_from(r.read_i32()?).map_err(|_| "잘못된 오브젝트 type_id")?;
             let class_id = types.get(type_id).map(|t| t.class_id).unwrap_or(0);
             let abs_start = data_offset
                 .checked_add(byte_start)

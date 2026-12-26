@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use lofty::config::WriteOptions;
@@ -23,6 +23,86 @@ use crate::unity_bundle::{
 };
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// 대상과 같은 디렉터리에 임시 파일을 쓴 뒤 원자적으로 교체하고, 실패 시 임시 파일을 정리한다.
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("유효하지 않은 파일 경로입니다: {}", path.display()))?;
+    let mut tmp_name = OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(".tmp_{}_{}", std::process::id(), seq));
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+    fs::write(&tmp_path, bytes).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("임시 파일 저장 실패: {e}")
+    })?;
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("파일 교체 실패: {e}")
+    })?;
+    Ok(())
+}
+
+fn wait_child_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, String), String> {
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
+                    return Err(format!(
+                        "FFmpeg 변환 시간 초과 ({}초)",
+                        timeout.as_secs().max(1)
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+                return Err(format!("FFmpeg 상태 확인 실패: {e}"));
+            }
+        }
+    };
+
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok((status, stderr))
+}
 
 fn unique_temp_path(ext: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -394,13 +474,16 @@ fn convert_fsb_with_ffmpeg(
             cmd.args(["-c:a", "libvorbis", "-q:a", "8"]);
         }
     }
-    cmd.arg(output_path);
+    cmd.arg(output_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
 
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("FFmpeg 실행 실패: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    let (status, stderr) = wait_child_with_timeout(&mut child, FFMPEG_TIMEOUT)?;
+    if !status.success() {
         return Err(format!("FFmpeg 변환 실패 ({format}): {}", stderr.trim()));
     }
     Ok(())
@@ -521,6 +604,7 @@ fn write_audio_formats(
 ) -> Result<Vec<String>, String> {
     let temp_fsb = unique_temp_path("fsb");
     fs::write(&temp_fsb, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
+    let _fsb_guard = TempFileGuard(temp_fsb.clone());
 
     let mut written = Vec::new();
     let mut seen_formats = HashSet::new();
@@ -555,7 +639,6 @@ fn write_audio_formats(
         written.push(out_path.to_string_lossy().to_string());
     }
 
-    let _ = fs::remove_file(&temp_fsb);
     Ok(written)
 }
 
@@ -619,7 +702,7 @@ fn export_single_song(
         if options.include_cover {
             if let Some(ref png_bytes) = cover_png {
                 let p = dir.join(&cover_name);
-                match fs::write(&p, png_bytes) {
+                match write_file_atomic(&p, png_bytes) {
                     Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
                     Err(e) => warnings.push(format!("커버 PNG 저장 실패: {e}")),
                 }
@@ -680,7 +763,7 @@ fn export_single_song(
                             dup += 1;
                         }
                         let p = dir.join(&candidate);
-                        match fs::write(&p, bms_out.text.as_bytes()) {
+                        match write_file_atomic(&p, bms_out.text.as_bytes()) {
                             Ok(()) => {
                                 exported_files.push(p.to_string_lossy().to_string());
                                 bms_count += 1;
@@ -721,7 +804,7 @@ fn export_single_song(
         match serde_json::to_string_pretty(&info_obj) {
             Ok(json) => {
                 let p = dir.join(&info_name);
-                match fs::write(&p, json.as_bytes()) {
+                match write_file_atomic(&p, json.as_bytes()) {
                     Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
                     Err(e) => warnings.push(format!("info.json 저장 실패: {e}")),
                 }
@@ -829,5 +912,52 @@ mod tests {
         assert!(decode_unity_texture(&[0u8; 64], 0, 16, 4).is_none());
         assert!(decode_unity_texture(&[0u8; 8], 4, 4, 3).is_none());
         assert!(encode_flipped_png(&[0u8; 4], 2, 2).is_none());
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_target_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "grc_bms_atomic_test_{}_{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sample.bms");
+        write_file_atomic(&target, b"first").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        write_file_atomic(&target, b"second").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temp_file_guard_removes_file_on_drop() {
+        let p = unique_temp_path("guard_test");
+        fs::write(&p, b"tmp").unwrap();
+        assert!(p.exists());
+        {
+            let _g = TempFileGuard(p.clone());
+        }
+        assert!(!p.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wait_child_with_timeout_kills_stalled_process() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 6 127.0.0.1 >nul"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let err = wait_child_with_timeout(&mut child, Duration::from_millis(200)).unwrap_err();
+        assert!(err.contains("시간 초과"), "{err}");
     }
 }

@@ -99,7 +99,10 @@ pub fn parse(
         if i > 0 {
             let dt = (raw_bpms[i].start_sample as f64 - raw_bpms[i - 1].start_sample as f64)
                 / SAMPLE_RATE;
-            acc_beat += dt * (raw_bpms[i - 1].set_bpm / 240.0);
+            let next_beat = acc_beat + dt * (raw_bpms[i - 1].set_bpm / 240.0);
+            if next_beat.is_finite() {
+                acc_beat = next_beat;
+            }
         }
         bpm_events.push(BpmEvent {
             time_sec: t,
@@ -112,8 +115,8 @@ pub fn parse(
     // BMS 출력 시 정수 마디 리드인으로 보정한다 (0으로 잘라 붙이지 않는다).
     let time_to_measure_beat = |sec: f64| -> f64 {
         let mut idx = 0usize;
-        for i in 1..bpm_events.len() {
-            if bpm_events[i].time_sec <= sec {
+        for (i, ev) in bpm_events.iter().enumerate().skip(1) {
+            if ev.time_sec <= sec {
                 idx = i;
             } else {
                 break;

@@ -159,6 +159,9 @@ impl BpmTable {
     }
 
     fn id_of(&self, bpm: f64) -> Option<&str> {
+        if !bpm.is_finite() || bpm <= 0.0 {
+            return None;
+        }
         self.ids.get(&bpm_key(bpm)).map(String::as_str)
     }
 }
