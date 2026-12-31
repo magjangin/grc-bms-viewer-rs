@@ -74,10 +74,14 @@ fn wait_child_with_timeout(
     child: &mut Child,
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, String), String> {
-    let stderr_handle = child.stderr.take().map(|pipe| {
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = pipe.take(MAX_STDERR_BYTES as u64).read_to_end(&mut buf);
+            let _ = pipe
+                .by_ref()
+                .take(MAX_STDERR_BYTES as u64)
+                .read_to_end(&mut buf);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             String::from_utf8_lossy(&buf).into_owned()
         })
     });

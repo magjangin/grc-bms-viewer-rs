@@ -30,6 +30,7 @@ interface ExportProgress {
 }
 
 const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+const MAX_EXPORT_LOG_ITEMS = 200;
 
 function sanitizeSaveName(raw: string): string {
   let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
@@ -89,12 +90,14 @@ export default function App() {
   const scanSeqRef = useRef(0);
   const detailReqRef = useRef(0);
   const exportingRef = useRef(false);
+  const savingRef = useRef(false);
   const songListRef = useRef<HTMLDivElement | null>(null);
   const filteredSongsRef = useRef<IndexResponse["songs"]>([]);
   const selectedIdRef = useRef<string | null>(null);
 
   const runIndex = useCallback(
     async (overridePath?: string) => {
+      if (exportingRef.current) return;
       const seq = ++scanSeqRef.current;
       setLoadingIndex(true);
       setStatusNote("GRC Unity 번들 병렬 스캔 중...");
@@ -191,7 +194,7 @@ export default function App() {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen<ExportProgress>("export-progress", (event) => {
-      if (!exportingRef.current) return;
+      if (disposed || !exportingRef.current) return;
       const p = event.payload;
       setExportProgress(p);
       setStatusNote(
@@ -208,6 +211,7 @@ export default function App() {
     return () => {
       disposed = true;
       unlisten?.();
+      scanSeqRef.current += 1;
     };
   }, []);
 
@@ -265,6 +269,27 @@ export default function App() {
   const activeChart = activeDetail?.charts[selectedChartIdx] ?? null;
   const deferredBmsText = useDeferredValue(activeChart?.bmsText ?? "");
   const deferredRawText = useDeferredValue(activeChart?.rawPreviewText ?? "");
+
+  const lastExportLog = useMemo(() => {
+    if (!lastExport) return "";
+    const failed = lastExport.results.filter((r) => r.error);
+    const ok = lastExport.results.filter((r) => !r.error);
+    const ordered = [...failed, ...ok];
+    const shown = ordered.slice(0, MAX_EXPORT_LOG_ITEMS);
+    const hidden = ordered.length - shown.length;
+    const lines = shown.map(
+      (r) =>
+        `[${r.error ? "FAIL" : "OK"}] ${r.title} → 파일 ${
+          r.exportedFiles.length
+        }개 (BMS ${r.bmsCount})${r.error ? `\n    오류: ${r.error}` : ""}${
+          r.warnings.length > 0 ? `\n    경고: ${r.warnings.join("; ")}` : ""
+        }`
+    );
+    if (hidden > 0) {
+      lines.push(`... 외 ${hidden}건 생략 (전체 ${ordered.length}건, 실패 항목 우선 표시)`);
+    }
+    return lines.join("\n");
+  }, [lastExport]);
 
   const handleSelectSong = useCallback((id: string) => {
     setSelectedId(id);
@@ -337,6 +362,7 @@ export default function App() {
   };
 
   const handleBrowseGame = async () => {
+    if (exportingRef.current || loadingIndex) return;
     try {
       const picked = await open({
         title: "GUNVOLT RECORDS Cychronicle 게임 폴더 선택",
@@ -378,7 +404,8 @@ export default function App() {
   };
 
   const handleSaveBms = async () => {
-    if (!activeChart || !selectedSong || savingBms || loadingDetail) return;
+    if (!activeChart || !selectedSong || savingRef.current || savingBms || loadingDetail) return;
+    savingRef.current = true;
     setSavingBms(true);
     try {
       const target = await save({
@@ -394,6 +421,7 @@ export default function App() {
     } catch (e) {
       setStatusNote(`BMS 저장 실패: ${String(e)}`);
     } finally {
+      savingRef.current = false;
       setSavingBms(false);
     }
   };
@@ -407,7 +435,7 @@ export default function App() {
   };
 
   const handleExtract = async () => {
-    if (exporting || loadingIndex) return;
+    if (exportingRef.current || exporting || loadingIndex) return;
     const ids =
       checkedIds.size > 0
         ? Array.from(checkedIds)
@@ -488,7 +516,7 @@ export default function App() {
           <button
             className="btn"
             onClick={() => void handleBrowseGame()}
-            disabled={loadingIndex}
+            disabled={loadingIndex || exporting}
           >
             <FolderOpen size={14} />
             폴더
@@ -496,7 +524,7 @@ export default function App() {
           <button
             className="btn"
             onClick={() => void runIndex()}
-            disabled={loadingIndex}
+            disabled={loadingIndex || exporting}
           >
             <RefreshCw size={14} className={loadingIndex ? "spin" : ""} />
             스캔
@@ -659,7 +687,7 @@ export default function App() {
                 <button
                   className="btn btn-primary"
                   onClick={() => void handleSaveBms()}
-                  disabled={exporting || savingBms}
+                  disabled={exporting || savingBms || loadingDetail}
                 >
                   <Save size={13} />
                   .bms 저장
@@ -878,20 +906,7 @@ export default function App() {
                       {lastExport.failed} ({lastExport.durationMs} ms)
                     </div>
                     <pre className="bms-viewer" style={{ maxHeight: 240 }}>
-                      {lastExport.results
-                        .map(
-                          (r) =>
-                            `[${r.error ? "FAIL" : "OK"}] ${r.title} → 파일 ${
-                              r.exportedFiles.length
-                            }개 (BMS ${r.bmsCount})${
-                              r.error ? `\n    오류: ${r.error}` : ""
-                            }${
-                              r.warnings.length > 0
-                                ? `\n    경고: ${r.warnings.join("; ")}`
-                                : ""
-                            }`
-                        )
-                        .join("\n")}
+                      {lastExportLog}
                     </pre>
                   </div>
                 )}
