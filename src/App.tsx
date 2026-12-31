@@ -31,6 +31,8 @@ interface ExportProgress {
 
 const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 const MAX_EXPORT_LOG_ITEMS = 200;
+const DETAIL_REPEAT_DEBOUNCE_MS = 120;
+const ADDON_BADGE = <span className="badge badge-violet">ADDON</span>;
 
 function sanitizeSaveName(raw: string): string {
   let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
@@ -89,6 +91,8 @@ export default function App() {
   const [statusNote, setStatusNote] = useState("준비됨");
   const scanSeqRef = useRef(0);
   const detailReqRef = useRef(0);
+  const deferDetailRef = useRef(false);
+  const scrollRafRef = useRef<number | null>(null);
   const exportingRef = useRef(false);
   const savingRef = useRef(false);
   const songListRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +103,8 @@ export default function App() {
     async (overridePath?: string) => {
       if (exportingRef.current) return;
       const seq = ++scanSeqRef.current;
+      detailReqRef.current += 1;
+      deferDetailRef.current = false;
       setLoadingIndex(true);
       setStatusNote("GRC Unity 번들 병렬 스캔 중...");
       try {
@@ -117,6 +123,7 @@ export default function App() {
         } else {
           setSelectedId(null);
           setDetail(null);
+          setLoadingDetail(false);
         }
       } catch (e) {
         if (seq !== scanSeqRef.current) return;
@@ -154,6 +161,8 @@ export default function App() {
 
   useEffect(() => {
     const reqId = ++detailReqRef.current;
+    const shouldDefer = deferDetailRef.current;
+    deferDetailRef.current = false;
     if (!selectedId) {
       setDetail(null);
       setSelectedChartIdx(0);
@@ -161,10 +170,11 @@ export default function App() {
       return;
     }
     let cancelled = false;
+    let timer: number | null = null;
     setDetail(null);
     setSelectedChartIdx(0);
     setLoadingDetail(true);
-    void (async () => {
+    const runFetch = async () => {
       try {
         const res = await invoke<SongDetailResponse>("load_song_detail", {
           id: selectedId,
@@ -183,10 +193,19 @@ export default function App() {
       } finally {
         if (!cancelled && reqId === detailReqRef.current) setLoadingDetail(false);
       }
-    })();
+    };
+    if (shouldDefer) {
+      timer = window.setTimeout(() => {
+        timer = null;
+        void runFetch();
+      }, DETAIL_REPEAT_DEBOUNCE_MS);
+    } else {
+      void runFetch();
+    }
     return () => {
       cancelled = true;
       detailReqRef.current += 1;
+      if (timer !== null) window.clearTimeout(timer);
     };
   }, [selectedId, detailRefreshKey]);
 
@@ -292,6 +311,7 @@ export default function App() {
   }, [lastExport]);
 
   const handleSelectSong = useCallback((id: string) => {
+    deferDetailRef.current = false;
     setSelectedId(id);
   }, []);
 
@@ -309,14 +329,18 @@ export default function App() {
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (
-        tag === "INPUT" ||
-        tag === "TEXTAREA" ||
-        tag === "SELECT" ||
-        target?.isContentEditable
-      ) {
-        return;
+      const active = document.activeElement as HTMLElement | null;
+      for (const el of [target, active]) {
+        if (!el) continue;
+        const tag = el.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          el.isContentEditable
+        ) {
+          return;
+        }
       }
       const list = filteredSongsRef.current;
       if (list.length === 0) return;
@@ -332,17 +356,33 @@ export default function App() {
             : Math.max(0, curIdx - 1);
       }
       const nextId = list[nextIdx].id;
-      setSelectedId(nextId);
-      const nextEl = songListRef.current?.querySelector<HTMLElement>(
-        `[data-song-id="${CSS.escape(nextId)}"]`
-      );
-      nextEl?.scrollIntoView({ block: "nearest" });
-      if (target?.classList.contains("song-row")) {
-        nextEl?.focus({ preventScroll: true });
+      const refocusRow = Boolean(target?.classList.contains("song-row"));
+      if (nextId !== selectedIdRef.current) {
+        deferDetailRef.current = e.repeat;
+        setSelectedId(nextId);
       }
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const nextEl = songListRef.current?.querySelector<HTMLElement>(
+          `[data-song-id="${CSS.escape(nextId)}"]`
+        );
+        nextEl?.scrollIntoView({ block: "nearest" });
+        if (refocusRow) {
+          nextEl?.focus({ preventScroll: true });
+        }
+      });
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
   }, []);
 
   const checkAllVisible = () => {
@@ -620,9 +660,7 @@ export default function App() {
                 checked={checkedIds.has(s.id)}
                 onSelectId={handleSelectSong}
                 onCheckId={toggleCheck}
-                badge={
-                  s.isAddon && <span className="badge badge-violet">ADDON</span>
-                }
+                badge={s.isAddon ? ADDON_BADGE : undefined}
               />
             ))}
           </div>
