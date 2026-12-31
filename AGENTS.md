@@ -74,3 +74,8 @@ npx tauri build --no-bundle
 - 자켓을 읽지 못하면 ♪ 칸으로 두고 목록·변환·추출은 그대로 돌아간다.
 - 확인: 단위 시험 35개. 실제 게임 자료로 모든 곡의 제목·아티스트·자켓을 읽어 닷넷판과 대조했고, 앱을 띄워 목록·선택·체크·중간으로 바로 내리기를 확인했다.
   - 모든 곡 표로 뽑기: `$env:JACKET_ROWS="C:\경로\rows.tsv"; cargo test --release --lib -- --nocapture`
+
+## UI/UX · 비동기 IPC · 일괄 추출 최적화 (2026-12-31)
+
+- **프론트엔드(`src/App.tsx`, `src/styles.css`):** `SongRow`에 `useCallback` 안정 핸들러(`onSelectId`/`onCheckId`) 전달, `searchBlobs` 메모이제이션 및 `.normalize("NFC").toLowerCase()` 적용, 검색어·BMS/원문 `<pre>`에 `useDeferredValue` 적용, 검색창 `Escape`/지우기 버튼(`X`) 추가, 곡 목록 `ArrowUp`/`ArrowDown` 키보드 탐색(`data-song-id` `scrollIntoView`), 상세 로드 `detailReqRef` 세대 가드, `export-progress` 진행률 표시.
+- **백엔드(`src-tauri/src/lib.rs`, `media_exporter.rs`):** `get_default_paths`, `save_text_file`, `open_folder`에 `#[tauri::command(async)]` 적용, `export_batch_with_progress`에 `rayon` 워커 상한(최대 4) 및 `export-progress` 쓰로틀링(80ms 간격 + 마지막 완료 즉시 전송) 추가, `wait_child_with_timeout` stderr 64 KiB 상한 및 테스트 `Command::new("cmd")`에 `CREATE_NO_WINDOW`(`0x08000000`) 보강.

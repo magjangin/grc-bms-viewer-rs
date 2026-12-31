@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use tauri::{Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use models::{
     ChartViewItem, ExtractBatchResult, ExtractOptions, IndexResponse, SongDetailResponse, SongEntry,
@@ -25,7 +25,7 @@ struct AppState {
     scan_gen: AtomicU64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_default_paths() -> (String, Option<String>) {
     let ff = media_exporter::find_ffmpeg().map(|p| p.to_string_lossy().to_string());
     (bundle_scanner::get_default_game_root(), ff)
@@ -145,6 +145,7 @@ async fn load_song_detail(
 
 #[tauri::command]
 async fn export_songs(
+    app: AppHandle,
     state: State<'_, AppState>,
     ids: Vec<String>,
     output_dir: String,
@@ -170,13 +171,15 @@ async fn export_songs(
     let out_path = PathBuf::from(output_dir.trim());
 
     tauri::async_runtime::spawn_blocking(move || {
-        media_exporter::export_batch(&songs, &out_path, &options)
+        media_exporter::export_batch_with_progress(&songs, &out_path, &options, |p| {
+            let _ = app.emit("export-progress", p);
+        })
     })
     .await
     .map_err(|e| format!("추출 스레드 오류: {e}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_text_file(path: String, content: String) -> Result<usize, String> {
     let target = path.trim();
     if target.is_empty() {
@@ -192,7 +195,7 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
     Ok(bytes.len())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_folder(path: String) -> Result<(), String> {
     let p = Path::new(path.trim());
     if !p.is_dir() {

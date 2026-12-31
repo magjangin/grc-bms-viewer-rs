@@ -5,6 +5,7 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -24,6 +25,18 @@ use crate::unity_bundle::{
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+const MAX_EXPORT_WORKERS: usize = 4;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgress {
+    pub completed: usize,
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+}
 
 struct TempFileGuard(PathBuf);
 
@@ -61,10 +74,10 @@ fn wait_child_with_timeout(
     child: &mut Child,
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, String), String> {
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
+    let stderr_handle = child.stderr.take().map(|pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
+            let _ = pipe.take(MAX_STDERR_BYTES as u64).read_to_end(&mut buf);
             String::from_utf8_lossy(&buf).into_owned()
         })
     });
@@ -843,11 +856,15 @@ fn export_single_song(
     }
 }
 
-pub fn export_batch(
+pub fn export_batch_with_progress<F>(
     songs: &[SongEntry],
     out_root: &Path,
     options: &ExtractOptions,
-) -> ExtractBatchResult {
+    on_progress: F,
+) -> ExtractBatchResult
+where
+    F: Fn(ExportProgress) + Sync,
+{
     let started = Instant::now();
     let ffmpeg = find_ffmpeg();
 
@@ -865,11 +882,61 @@ pub fn export_batch(
         flat_names[i] = Some(cand);
     }
 
-    let results: Vec<SongExportResult> = songs
-        .par_iter()
-        .enumerate()
-        .map(|(i, s)| export_single_song(s, out_root, options, ffmpeg.as_deref(), flat_names[i].clone()))
-        .collect();
+    let total = songs.len();
+    let progress_state = Mutex::new((0usize, 0usize, 0usize, Option::<Instant>::None));
+    let record_progress = |is_ok: bool| {
+        let snapshot = {
+            let mut st = progress_state.lock().unwrap_or_else(|e| e.into_inner());
+            st.0 += 1;
+            if is_ok {
+                st.1 += 1;
+            } else {
+                st.2 += 1;
+            }
+            let now = Instant::now();
+            let due = st.0 >= total
+                || match st.3 {
+                    None => true,
+                    Some(prev) => now.duration_since(prev) >= PROGRESS_INTERVAL,
+                };
+            if due {
+                st.3 = Some(now);
+                Some(ExportProgress {
+                    completed: st.0,
+                    total,
+                    succeeded: st.1,
+                    failed: st.2,
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(p) = snapshot {
+            on_progress(p);
+        }
+    };
+
+    let run_all = || -> Vec<SongExportResult> {
+        songs
+            .par_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let res =
+                    export_single_song(s, out_root, options, ffmpeg.as_deref(), flat_names[i].clone());
+                record_progress(res.error.is_none());
+                res
+            })
+            .collect()
+    };
+
+    let worker_count = total.clamp(1, MAX_EXPORT_WORKERS);
+    let results: Vec<SongExportResult> = match rayon::ThreadPoolBuilder::new()
+        .num_threads(worker_count)
+        .build()
+    {
+        Ok(pool) => pool.install(run_all),
+        Err(_) => run_all(),
+    };
 
     let succeeded = results.iter().filter(|r| r.error.is_none()).count();
     let failed = results.len() - succeeded;
@@ -881,6 +948,16 @@ pub fn export_batch(
         duration_ms: started.elapsed().as_millis(),
         results,
     }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn export_batch(
+    songs: &[SongEntry],
+    out_root: &Path,
+    options: &ExtractOptions,
+) -> ExtractBatchResult {
+    export_batch_with_progress(songs, out_root, options, |_| {})
 }
 
 #[cfg(test)]
@@ -950,7 +1027,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn wait_child_with_timeout_kills_stalled_process() {
+        use std::os::windows::process::CommandExt;
         let mut child = Command::new("cmd")
+            .creation_flags(0x08000000)
             .args(["/C", "ping -n 6 127.0.0.1 >nul"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
