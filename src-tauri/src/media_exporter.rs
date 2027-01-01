@@ -1,9 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,14 +16,14 @@ use rayon::prelude::*;
 
 use crate::bms_exporter;
 use crate::bundle_scanner;
+use crate::ffmpeg_runner;
 use crate::models::{ExtractBatchResult, ExtractOptions, SongEntry, SongExportResult};
+use crate::texture_png;
 use crate::unity_bundle::{
     AssetValue, SerializedFile, UnityBundle, CLASS_AUDIO_CLIP, CLASS_TEXTURE2D,
 };
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
-const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_EXPORT_WORKERS: usize = 4;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
 
@@ -70,57 +68,6 @@ pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
-fn wait_child_with_timeout(
-    child: &mut Child,
-    timeout: Duration,
-) -> Result<(std::process::ExitStatus, String), String> {
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe
-                .by_ref()
-                .take(MAX_STDERR_BYTES as u64)
-                .read_to_end(&mut buf);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-            String::from_utf8_lossy(&buf).into_owned()
-        })
-    });
-
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
-                    return Err(format!(
-                        "FFmpeg 변환 시간 초과 ({}초)",
-                        timeout.as_secs().max(1)
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(h) = stderr_handle {
-                    let _ = h.join();
-                }
-                return Err(format!("FFmpeg 상태 확인 실패: {e}"));
-            }
-        }
-    };
-
-    let stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    Ok((status, stderr))
-}
-
 fn unique_temp_path(ext: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let ts = SystemTime::now()
@@ -134,36 +81,6 @@ fn unique_temp_path(ext: &str) -> PathBuf {
         seq,
         ext
     ))
-}
-
-/// FFmpeg 탐색
-pub fn find_ffmpeg() -> Option<PathBuf> {
-    let c_default = PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe");
-    if c_default.is_file() {
-        return Some(c_default);
-    }
-    if let Ok(path_env) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_env) {
-            let cand = dir.join("ffmpeg.exe");
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let base = PathBuf::from(local);
-        for sub in [
-            r"MuseDashBmsViewer\ffmpeg\ffmpeg.exe",
-            r"MuseDashBgmTool\ffmpeg\ffmpeg.exe",
-            r"YouTubeTool\ffmpeg\ffmpeg.exe",
-        ] {
-            let cand = base.join(sub);
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    None
 }
 
 const MAX_TEXTURE_DIM: i64 = 16384;
@@ -227,8 +144,6 @@ pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> O
     }
     let width = usize::try_from(w_i64).ok()?;
     let height = usize::try_from(h_i64).ok()?;
-    let width_u32 = u32::try_from(w_i64).ok()?;
-    let height_u32 = u32::try_from(h_i64).ok()?;
     let fmt = i32::try_from(tex.get("m_TextureFormat").and_then(AssetValue::as_i64)?).ok()?;
 
     let mut img_bytes = tex
@@ -253,151 +168,12 @@ pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> O
         return None;
     }
 
-    let rgba = decode_unity_texture(&img_bytes, width, height, fmt)?;
-    encode_flipped_png(&rgba, width_u32, height_u32)
+    texture_png::encode(&img_bytes, width, height, fmt)
 }
 
 pub fn cover_to_data_url(png_bytes: &[u8]) -> String {
     let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
     format!("data:image/png;base64,{b64}")
-}
-
-fn alloc_u32_buf(count: usize) -> Option<Vec<u32>> {
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(count).ok()?;
-    buf.resize(count, 0u32);
-    Some(buf)
-}
-
-fn u32_bgra_to_rgba(pixels: &[u32]) -> Option<Vec<u8>> {
-    let byte_len = pixels.len().checked_mul(4)?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(byte_len).ok()?;
-    for &p in pixels {
-        let b = (p & 0xFF) as u8;
-        let g = ((p >> 8) & 0xFF) as u8;
-        let r = ((p >> 16) & 0xFF) as u8;
-        let a = ((p >> 24) & 0xFF) as u8;
-        out.extend_from_slice(&[r, g, b, a]);
-    }
-    Some(out)
-}
-
-fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 || w > MAX_TEXTURE_DIM as usize || h > MAX_TEXTURE_DIM as usize {
-        return None;
-    }
-    let count = w.checked_mul(h)?;
-    match fmt {
-        // RGB24
-        3 => {
-            let src_len = count.checked_mul(3)?;
-            let dst_len = count.checked_mul(4)?;
-            if data.len() < src_len {
-                return None;
-            }
-            let mut out = Vec::new();
-            out.try_reserve_exact(dst_len).ok()?;
-            for chunk in data[..src_len].chunks_exact(3) {
-                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-            }
-            Some(out)
-        }
-        // RGBA32
-        4 => {
-            let byte_len = count.checked_mul(4)?;
-            if data.len() < byte_len {
-                return None;
-            }
-            Some(data[..byte_len].to_vec())
-        }
-        // ARGB32
-        5 => {
-            let byte_len = count.checked_mul(4)?;
-            if data.len() < byte_len {
-                return None;
-            }
-            let mut out = Vec::new();
-            out.try_reserve_exact(byte_len).ok()?;
-            for c in data[..byte_len].chunks_exact(4) {
-                out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
-            }
-            Some(out)
-        }
-        // BGRA32
-        14 => {
-            let byte_len = count.checked_mul(4)?;
-            if data.len() < byte_len {
-                return None;
-            }
-            let mut out = Vec::new();
-            out.try_reserve_exact(byte_len).ok()?;
-            for c in data[..byte_len].chunks_exact(4) {
-                out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
-            }
-            Some(out)
-        }
-        // DXT1 (BC1)
-        10 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc1(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // DXT5 (BC3)
-        12 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc3(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // BC7
-        25 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc7(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // ETC_RGB4
-        34 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc1(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // ETC2_RGB
-        45 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc2_rgb(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // ETC2_RGBA8
-        47 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc2_rgba8(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        _ => None,
-    }
-}
-
-fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let row_bytes = (width as usize).checked_mul(4)?;
-    let total_bytes = row_bytes.checked_mul(height as usize)?;
-    if rgba.len() < total_bytes {
-        return None;
-    }
-    let mut flipped = Vec::new();
-    flipped.try_reserve_exact(total_bytes).ok()?;
-    for y in (0..height as usize).rev() {
-        let start = y * row_bytes;
-        flipped.extend_from_slice(&rgba[start..start + row_bytes]);
-    }
-    let mut out = Vec::new();
-    {
-        let mut enc = png::Encoder::new(Cursor::new(&mut out), width, height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().ok()?;
-        writer.write_image_data(&flipped).ok()?;
-    }
-    Some(out)
 }
 
 /// 번들에서 AudioClip FSB5 원시 데이터 추출 (`m_Resource` 우선 + 인라인 `m_AudioData` 폴백)
@@ -459,51 +235,6 @@ pub fn extract_audio_fsb(bundle_path: &Path, preferred_asset: Option<&str>) -> O
     }
 
     None
-}
-
-fn convert_fsb_with_ffmpeg(
-    ffmpeg: &Path,
-    fsb_path: &Path,
-    output_path: &Path,
-    format: &str,
-) -> Result<(), String> {
-    let mut cmd = Command::new(ffmpeg);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(fsb_path)
-        .arg("-vn");
-
-    match format {
-        "mp3" => {
-            cmd.args(["-c:a", "libmp3lame", "-b:a", "320k"]);
-        }
-        "wav" => {
-            cmd.args(["-c:a", "pcm_s16le"]);
-        }
-        "flac" => {
-            cmd.args(["-c:a", "flac"]);
-        }
-        _ => {
-            cmd.args(["-c:a", "libvorbis", "-q:a", "8"]);
-        }
-    }
-    cmd.arg(output_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("FFmpeg 실행 실패: {e}"))?;
-    let (status, stderr) = wait_child_with_timeout(&mut child, FFMPEG_TIMEOUT)?;
-    if !status.success() {
-        return Err(format!("FFmpeg 변환 실패 ({format}): {}", stderr.trim()));
-    }
-    Ok(())
 }
 
 fn embed_audio_tags(path: &Path, song: &SongEntry, cover_png: Option<&[u8]>) -> Result<(), String> {
@@ -638,7 +369,7 @@ fn write_audio_formats(
         out_os.push(&f);
         let out_path = PathBuf::from(out_os);
         let temp_out = temp_audio_path(out_base, &f);
-        if let Err(e) = convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &temp_out, &f) {
+        if let Err(e) = ffmpeg_runner::convert(ffmpeg, &temp_fsb, &temp_out, &f) {
             let _ = fs::remove_file(&temp_out);
             warnings.push(e);
             continue;
@@ -870,7 +601,7 @@ where
     F: Fn(ExportProgress) + Sync,
 {
     let started = Instant::now();
-    let ffmpeg = find_ffmpeg();
+    let ffmpeg = ffmpeg_runner::find();
 
     // 평탄/폴더 레이아웃 모두 곡 이름을 한 번의 추출 안에서 대소문자 무시로 중복 제거한다.
     let mut flat_names: Vec<Option<String>> = vec![None; songs.len()];
@@ -988,14 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn decode_unity_texture_rejects_oversized_or_truncated_buffers() {
-        assert!(decode_unity_texture(&[0u8; 64], MAX_TEXTURE_DIM as usize + 1, 1, 4).is_none());
-        assert!(decode_unity_texture(&[0u8; 64], 0, 16, 4).is_none());
-        assert!(decode_unity_texture(&[0u8; 8], 4, 4, 3).is_none());
-        assert!(encode_flipped_png(&[0u8; 4], 2, 2).is_none());
-    }
-
-    #[test]
     fn write_file_atomic_replaces_target_without_leaving_temp_files() {
         let dir = std::env::temp_dir().join(format!(
             "grc_bms_atomic_test_{}_{}",
@@ -1026,21 +749,5 @@ mod tests {
             let _g = TempFileGuard(p.clone());
         }
         assert!(!p.exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn wait_child_with_timeout_kills_stalled_process() {
-        use std::os::windows::process::CommandExt;
-        let mut child = Command::new("cmd")
-            .creation_flags(0x08000000)
-            .args(["/C", "ping -n 6 127.0.0.1 >nul"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let err = wait_child_with_timeout(&mut child, Duration::from_millis(200)).unwrap_err();
-        assert!(err.contains("시간 초과"), "{err}");
     }
 }
