@@ -41,6 +41,8 @@ cargo clippy --all-targets
 Set-Location "H:\source\repos\grc-bms-viewer-rs"
 npx tauri build --no-bundle
 ```
+
+- **`cargo build --release`로 실행 파일을 만들지 말 것.** 화면 파일이 빠져, 켜면 "localhost 연결을 거부했습니다"만 나온다(2026-12-31에 만든 것이 그랬다). `src/main.rs`가 컴파일 단계에서 막는다. 만든 뒤에는 창 제목만 보지 말고 목록이 뜨는지까지 볼 것.
 - **빌드 산출물 경로:** `publish\grc-bms-viewer-rs.exe` (`12,399,616 bytes` / `11.83 MB`, 2027-01-01 릴리즈 빌드 복사본)
 
 > **쓰는 실행 파일은 `publish\grc-bms-viewer-rs.exe`에 둔다(Git 제외, 2026-12-26):** `src-tauri\target`은 디스크를 정리할 때 통째로 지워져 EXE까지 두 번 사라졌다. 새로 빌드하면 `target\release`의 EXE를 `publish`로 복사한다.
